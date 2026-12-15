@@ -547,11 +547,79 @@ device, callback and logout request and returns that host's
         client_resolver=clients.get,
     )
 
-All clients share the Identity Provider and the token broker, so every broker
-token verifies on every host.  A resolver needs ``broker_mode=True``.  A
-session is refreshed through the client that created it, so refresh it on the
-host it was created on.  The reverse proxy in front of the application must
-pass the original ``Host`` header on.
+All clients share the token broker, so every broker token verifies on every
+host.  A resolver needs ``broker_mode=True``.  A session is refreshed through
+the client that created it, so refresh it on the host it was created on.  The
+reverse proxy in front of the application must pass the original ``Host``
+header on.
+
+A client may belong to another Identity Provider than the default one (another
+Keycloak, an Entra ID tenant): give it a
+:class:`py_oidc_auth.IdentityProvider`, and logins on its host go there.
+Sessions remember that provider and are refreshed there:
+
+.. code-block:: python
+
+    from py_oidc_auth import ClientSettings, IdentityProvider
+
+    partner = IdentityProvider(
+        "https://login.partner.org/realms/main/.well-known/openid-configuration"
+    )
+    clients = {
+        "partner.example.org": ClientSettings("myapp", provider=partner),
+    }
+
+
+Several Identity Providers for one service
+""""""""""""""""""""""""""""""""""""""""""
+
+A service that only checks tokens (a resource server) can trust several
+Identity Providers.  Each token is checked against the provider its ``iss``
+claim names, with that provider's keys, audience, claims and allowed clients
+(the ``azp`` claim); tokens of any other issuer are refused:
+
+.. code-block:: python
+
+    from py_oidc_auth import IdentityProvider, LitestarOIDCAuth
+
+    auth = LitestarOIDCAuth(
+        providers=[
+            IdentityProvider(
+                "https://kc-a.example.org/realms/hpc/.well-known/openid-configuration",
+                audience="hpc-gateway",
+                allowed_clients=["freva"],
+                claims={"roles": ["hpc-user"]},
+            ),
+            IdentityProvider(
+                "https://kc-b.example.org/realms/main/.well-known/openid-configuration",
+                audience="hpc-gateway",
+            ),
+        ],
+    )
+
+    @get("/jobs", dependencies={"token": auth.required()})
+    async def jobs(token: NamedDependency[IDToken]) -> list: ...
+
+
+Tokens for another service (token exchange)
+"""""""""""""""""""""""""""""""""""""""""""
+
+In broker mode, :meth:`py_oidc_auth.OIDCAuth.exchange_token` gets a token of
+the Identity Provider for another service on behalf of a logged-in user
+(RFC 8693): the session's refresh token gets a fresh access token, which the
+provider exchanges for one with the service as audience.  The service checks
+it like any token of that provider, so the application cannot make one up
+for anyone else:
+
+.. code-block:: python
+
+    token = await auth.exchange_token(
+        user_broker_jwt, "hpc-gateway", scope="hpc-gateway-aud", host=host
+    )
+
+With Keycloak (26.2 or later) the host's client must be confidential with
+"Standard token exchange" on, and the audience must come from one of its
+client scopes (an audience mapper); ask for an optional scope with ``scope``.
 
 
 Documentation

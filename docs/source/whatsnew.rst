@@ -3,6 +3,25 @@ What's new
 
 This document highlights major changes and additions across releases.
 
+v2612.2.0
+----------
+* Several Identity Providers: a :class:`~py_oidc_auth.ClientSettings` may name
+  an :class:`~py_oidc_auth.IdentityProvider` of its own, and logins, devices,
+  tokens and logouts on its host go there.  The new ``providers`` argument
+  lists further trusted providers: a token is checked against the provider
+  its ``iss`` claim names, with that provider's keys, audience, claims and
+  allowed clients (``azp``); tokens of other issuers are refused with 401.
+* ``exchange_token(broker_jwt, audience, scope=..., host=...)``: RFC 8693
+  token exchange at the Identity Provider for another service, on behalf of
+  a logged-in user, from the broker session's refresh token.
+* Broker sessions of a provider other than the default one record its
+  issuer and are refreshed there.  The SQL store adds the column
+  ``broker_sessions.issuer`` on start (``setup()``); older sessions belong
+  to the default provider.  Custom stores only receive ``issuer`` when such
+  a provider is used.
+* The SQL store's ``get_session`` returns ``user_info`` (it was always
+  empty).
+
 v2612.1.0
 ----------
 * One OIDC client per host: the new ``client_resolver`` argument returns a

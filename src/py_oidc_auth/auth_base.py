@@ -84,7 +84,19 @@ import json
 import logging
 import re
 import secrets
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union, cast
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from urllib.parse import urlencode, urljoin
 
 import httpx
@@ -92,7 +104,12 @@ import jwt as pyjwt
 
 from .broker.issuer import TokenBroker
 from .broker.store import BrokerStore, create_broker_store
-from .clients import ClientResolver, ClientSettings, normalise_host
+from .clients import (
+    ClientResolver,
+    ClientSettings,
+    IdentityProvider,
+    normalise_host,
+)
 from .exceptions import InvalidRequest
 from .schema import (
     DeviceStartResponse,
@@ -116,6 +133,65 @@ logger = logging.getLogger(__name__)
 
 # base64url(sha256(verifier)) without padding: always 43 characters.
 _S256_CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
+
+_GRANT_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+_TOKEN_TYPE_ACCESS = "urn:ietf:params:oauth:token-type:access_token"
+
+
+def exchanged_token(answer: Dict[str, Any], now: Optional[float] = None) -> Token:
+    """Turn a provider's token exchange answer into a :class:`Token`.
+
+    :param answer: The JSON answer of the token endpoint.
+    :param now: The current Unix time (for tests).
+    :raises InvalidRequest: 502 if the answer has no access token.
+    """
+    if not answer.get("access_token"):
+        raise InvalidRequest(502, detail="Token exchange answered without a token.")
+    now = (
+        datetime.datetime.now(datetime.timezone.utc).timestamp() if now is None else now
+    )
+    return Token(
+        access_token=str(answer["access_token"]),
+        token_type=str(answer.get("token_type") or "Bearer"),
+        expires=int(now + int(answer.get("expires_in") or 300)),
+        refresh_token=None,
+        refresh_expires=None,
+        scope=str(answer.get("scope") or ""),
+    )
+
+
+@dataclass
+class _ProviderState:
+    """A trusted identity provider: settings, discovery document, verifier.
+
+    ``spec`` is ``None`` for the default provider (the constructor's
+    ``discovery_url``).
+    """
+
+    config: OIDCConfig
+    spec: Optional[IdentityProvider] = None
+    issuer: Optional[str] = None
+    jwks_uri: Optional[str] = None
+    verifier: Optional[TokenVerifier] = None
+
+    @property
+    def configured(self) -> bool:
+        """Say whether there is anything to load keys from."""
+        return bool(self.config.discovery_url or self.jwks_uri)
+
+    def expected_issuer(self) -> Optional[str]:
+        """Return the issuer its tokens carry (may load the discovery doc)."""
+        if self.issuer:
+            return self.issuer
+        if not self.config.discovery_url:
+            return None
+        return cast(Optional[str], self.config.oidc_overview.get("issuer"))
+
+    def allows(self, token: IDToken) -> bool:
+        """Check the token's client against the provider's allowed clients."""
+        if self.spec is None or self.spec.allowed_clients is None:
+            return True
+        return bool(token.azp) and token.azp in self.spec.allowed_clients
 
 
 def _pkce_pair() -> Tuple[str, str]:
@@ -240,8 +316,14 @@ class OIDCAuth:
         with the host of each login, token, device and logout request, it
         returns the :class:`~py_oidc_auth.clients.ClientSettings` of that
         host or ``None`` for the default client (*client_id*,
-        *client_secret*). Needs ``broker_mode=True``. See
-        :mod:`py_oidc_auth.clients`.
+        *client_secret*). Needs ``broker_mode=True``. A client may have an
+        identity provider of its own. See :mod:`py_oidc_auth.clients`.
+    :param providers: Further trusted identity providers
+        (:class:`~py_oidc_auth.clients.IdentityProvider`). Tokens are checked
+        against the provider their ``iss`` claim names, with its keys,
+        audience, claims and allowed clients; tokens of other issuers are
+        refused. For applications that accept the tokens of several
+        providers, e.g. resource servers behind several Keycloaks.
 
     Example
     -------
@@ -311,6 +393,7 @@ class OIDCAuth:
         require_client_pkce: bool = False,
         allowed_scopes: str = "",
         client_resolver: Optional[ClientResolver] = None,
+        providers: Optional[Sequence[IdentityProvider]] = None,
     ) -> None:
         if client_resolver is not None and not broker_mode:
             raise ValueError(
@@ -330,9 +413,10 @@ class OIDCAuth:
             timeout=httpx.Timeout(timeout_sec),
             offline_access=offline_access,
         )
-        self._jwks_uri = jwks_uri
-        self._issuer = issuer
-        self._verifier: Optional[TokenVerifier] = None
+        self._default = _ProviderState(self.config, issuer=issuer, jwks_uri=jwks_uri)
+        self._providers: Dict[str, _ProviderState] = {}
+        for provider in providers or ():
+            self._state(provider)
 
         # Broker mode
         self.broker_mode = broker_mode
@@ -370,13 +454,63 @@ class OIDCAuth:
             client_secret=self.config.client_secret,
         )
 
+    @property
+    def _verifier(self) -> Optional[TokenVerifier]:
+        """The default provider's token verifier, once initialised."""
+        return self._default.verifier
+
+    def _state(self, provider: Optional[IdentityProvider] = None) -> _ProviderState:
+        """Define the runtime state of *provider* (``None``: the default)."""
+        if provider is None:
+            return self._default
+        state = self._providers.get(provider.key)
+        if state is None:
+            state = _ProviderState(
+                OIDCConfig(
+                    client_id="",
+                    discovery_url=provider.discovery_url,
+                    audience=provider.audience,
+                    claims=provider.claims,
+                    timeout=self.config.timeout,
+                ),
+                spec=provider,
+                issuer=provider.issuer,
+                jwks_uri=provider.jwks_uri,
+            )
+            self._providers[provider.key] = state
+        return state
+
+    async def _state_for_issuer(
+        self, issuer: str, host: Optional[str] = None
+    ) -> Optional[_ProviderState]:
+        """Find the trusted provider whose tokens carry *issuer*.
+
+        Looks at the own provider of *host*'s client, the further trusted
+        providers and the default provider, in this order: a listed
+        provider's restrictions win over the default provider of the same
+        issuer.
+        """
+        own = self._state(self.client_for(host).provider)
+        candidates = [] if own is self._default else [own]
+        candidates += [s for s in self._providers.values() if s is not own]
+        candidates.append(self._default)
+        for state in candidates:
+            if not state.configured:
+                continue
+            await self._ensure_auth_initialized(state)
+            if state.expected_issuer() == issuer:
+                return state
+        return None
+
     def _scopes(self, client: ClientSettings) -> List[str]:
         """Define the default scopes of *client*."""
         if client.scopes is not None:
             return list(client.scopes)
         return list(self.config.scopes or [])
 
-    async def _ensure_auth_initialized(self) -> None:
+    async def _ensure_auth_initialized(
+        self, state: Optional[_ProviderState] = None
+    ) -> None:
         """Load the discovery document and prepare token validation.
 
         The discovery document is fetched through
@@ -384,25 +518,28 @@ class OIDCAuth:
 
         The token verifier is created lazily because not all deployments need
         token validation.
+
+        :param state: The provider to prepare; ``None``: the default one.
         """
-        if self._verifier is not None or not self.config.discovery_url:
+        state = state or self._default
+        if state.verifier is not None or not state.configured:
             return
         async with self._lock:
+            self._init_verifier(state)
+
+    def _init_verifier(self, state: _ProviderState) -> None:
+        """Create the token verifier of *state* (under ``self._lock``)."""
+        if state.verifier is None:
+            cfg = state.config
             try:
-                jwks_uri = cast(
-                    str, self._jwks_uri or self.config.oidc_overview["jwks_uri"]
-                )
-                issuer = cast(
-                    Optional[str],
-                    self._issuer or self.config.oidc_overview.get("issuer"),
-                )
-                self._verifier = TokenVerifier(
+                jwks_uri = cast(str, state.jwks_uri or cfg.oidc_overview["jwks_uri"])
+                state.verifier = TokenVerifier(
                     jwks_uri=jwks_uri,
-                    issuer=issuer,
-                    audience=self.config.audience,
+                    issuer=state.expected_issuer(),
+                    audience=cfg.audience,
                     timeout=self.config.timeout,
                 )
-                logger.info("OIDC initialized from %s", self.config.discovery_url)
+                logger.info("OIDC initialized from %s", cfg.discovery_url or jwks_uri)
             except Exception as exc:
                 logger.exception("Failed to initialise OIDC: %s", exc)
 
@@ -456,8 +593,10 @@ class OIDCAuth:
                 "restriction. Consider setting broker_mode=True."
             )
 
-    def _discovery(self) -> Dict[str, Any]:
+    def _discovery(self, state: Optional[_ProviderState] = None) -> Dict[str, Any]:
         """Return the discovery document, or say why there is none.
+
+        :param state: The provider; ``None``: the default one.
 
         :returns: The discovery document.
         :raises InvalidRequest: 503 when the provider is unreachable or
@@ -465,11 +604,12 @@ class OIDCAuth:
             discovery document (a wrong ``discovery_url`` or realm gives 404,
             a page that is not JSON gives a decode error).
         """
-        overview = self.config.oidc_overview
+        cfg = (state or self._default).config
+        overview = cfg.oidc_overview
         if overview:
             return overview
-        error = self.config.discovery_error
-        url = self.config.discovery_url
+        error = cfg.discovery_error
+        url = cfg.discovery_url
         if isinstance(error, httpx.HTTPStatusError):
             status = error.response.status_code
             if status < 500:
@@ -488,16 +628,19 @@ class OIDCAuth:
             detail=f"OIDC provider unavailable: {error or 'no discovery document.'}",
         )
 
-    def _endpoint(self, endpoint_key: str) -> str:
+    def _endpoint(
+        self, endpoint_key: str, state: Optional[_ProviderState] = None
+    ) -> str:
         """Look an endpoint up in the discovery document.
 
         :param endpoint_key: Key in the discovery document.
+        :param state: The provider; ``None``: the default one.
         :returns: The endpoint URL.
         :raises InvalidRequest: 503 or 502 when the discovery document could
             not be loaded (see :meth:`_discovery`), 502 when it lacks the
             endpoint.
         """
-        url = self._discovery().get(endpoint_key)
+        url = self._discovery(state).get(endpoint_key)
         if not url:
             raise InvalidRequest(
                 status_code=502,
@@ -512,6 +655,7 @@ class OIDCAuth:
         *,
         data: Optional[Dict[str, str]] = None,
         headers: Optional[Dict[str, str]] = None,
+        provider: Optional[IdentityProvider] = None,
     ) -> Dict[str, Any]:
         """Call a provider endpoint from the discovery document.
 
@@ -522,6 +666,7 @@ class OIDCAuth:
         :param endpoint_key: Key in the discovery document.
         :param data: Optional form data.
         :param headers: Optional request headers.
+        :param provider: The identity provider; ``None``: the default one.
         :returns: JSON response decoded into a dict.
         :raises InvalidRequest: 503 if the provider is unreachable, 502 if the
             endpoint is missing, the provider's status if it refuses.
@@ -533,8 +678,9 @@ class OIDCAuth:
             jwks = await auth.make_oidc_request("GET", "jwks_uri")
 
         """
-        await self._ensure_auth_initialized()
-        url = self._endpoint(endpoint_key)
+        state = self._state(provider)
+        await self._ensure_auth_initialized(state)
+        url = self._endpoint(endpoint_key, state)
         return await oidc_request(
             url,
             method,
@@ -548,29 +694,55 @@ class OIDCAuth:
         authorization_credentials: Optional[str],
         required_scopes: Optional[Set[str]] = None,
         effective_claims: Optional[Dict[str, Any]] = None,
+        *,
+        provider: Optional[IdentityProvider] = None,
     ) -> IDToken:
         """Validate a bearer token and return it as an :class:`IDToken`.
 
         Framework adapters call this method.
 
+        Without *provider*, and with further trusted ``providers``, the
+        token is checked against the provider its ``iss`` claim names.
+        Tokens of another provider than the default one must always meet
+        that provider's ``claims``, and *effective_claims* unless it is the
+        default provider's configured ``claims``.
+
         :param authorization_credentials: Raw JWT without the ``Bearer`` prefix.
         :param required_scopes: Optional set of scopes that must be granted.
         :param effective_claims: Optional claim constraints.
+        :param provider: Check against this provider only; ``None``: the
+            default one, or the one named by ``iss`` (see above).
         :returns: The decoded and verified token.
         :raises InvalidRequest: If validation fails.
         """
-        await self._ensure_auth_initialized()
+        if authorization_credentials is None:
+            await self._ensure_auth_initialized()
+            if self._verifier is None:
+                raise InvalidRequest(
+                    status_code=503,
+                    detail="OIDC server unavailable, cannot validate token.",
+                )
+            raise InvalidRequest(status_code=401, detail="Not authenticated")
 
-        if self._verifier is None:
+        state = await self._issuing_state(authorization_credentials, provider)
+        if state.verifier is None:
             raise InvalidRequest(
                 status_code=503,
                 detail="OIDC server unavailable, cannot validate token.",
             )
-        if authorization_credentials is None:
-            raise InvalidRequest(status_code=401, detail="Not authenticated")
+        claim_sets = [effective_claims]
+        if state is not self._default:
+            # Another provider's own claims always apply; the default
+            # provider's configured claims never do.
+            route = None if effective_claims is self.config.claims else effective_claims
+            claim_sets = [state.config.claims, route]
 
         try:
-            token = await self._verifier.verify(authorization_credentials)
+            token = await state.verifier.verify(authorization_credentials)
+            if not state.allows(token):
+                raise InvalidRequest(
+                    401, detail=f"Tokens of client {token.azp!r} are not accepted."
+                )
 
             if required_scopes:
                 granted = set((token.scope or "").split())
@@ -584,17 +756,37 @@ class OIDCAuth:
                         ),
                     )
 
-            if effective_claims and not token_field_matches(
-                authorization_credentials,
-                claims=effective_claims,
-            ):
-                raise InvalidRequest(
-                    status_code=401,
-                    detail="Insufficient permissions based on token claims.",
-                )
+            for claims in claim_sets:
+                if claims and not token_field_matches(
+                    authorization_credentials, claims=claims
+                ):
+                    raise InvalidRequest(
+                        status_code=401,
+                        detail="Insufficient permissions based on token claims.",
+                    )
             return token
         except (pyjwt.InvalidTokenError, pyjwt.ExpiredSignatureError):
             raise InvalidRequest(401, detail="Invalid token")
+
+    async def _issuing_state(
+        self, token: str, provider: Optional[IdentityProvider]
+    ) -> _ProviderState:
+        """Define the provider a token is checked against.
+
+        :raises InvalidRequest: 401 for a token whose issuer is not trusted.
+        """
+        if provider is not None or not self._providers:
+            state = self._state(provider)
+            await self._ensure_auth_initialized(state)
+            return state
+        try:
+            issuer = pyjwt.decode(token, options={"verify_signature": False}).get("iss")
+        except pyjwt.PyJWTError:
+            raise InvalidRequest(401, detail="Invalid token")
+        found = await self._state_for_issuer(str(issuer or ""))
+        if found is None:
+            raise InvalidRequest(401, detail=f"Untrusted token issuer: {issuer!r}")
+        return found
 
     def requested_scopes(
         self, scope: Optional[str], client: Optional[ClientSettings] = None
@@ -729,8 +921,9 @@ class OIDCAuth:
             )
         client = self.client_for(host)
         scopes_list = self.requested_scopes(scope, client)
-        await self._ensure_auth_initialized()
-        authorization_endpoint = self._endpoint("authorization_endpoint")
+        idp = self._state(client.provider)
+        await self._ensure_auth_initialized(idp)
+        authorization_endpoint = self._endpoint("authorization_endpoint", idp)
         nonce = secrets.token_urlsafe(16)
         scopes_list += ["offline_access"] if offline_access else []
         query = {
@@ -855,6 +1048,7 @@ class OIDCAuth:
             "device_authorization_endpoint",
             data=data,
             headers=headers,
+            provider=client.provider,
         )
         for k in ("device_code", "user_code", "verification_uri", "expires_in"):
             if k not in js:
@@ -881,6 +1075,7 @@ class OIDCAuth:
         code_verifier: Optional[str] = None,
         *,
         host: Optional[str] = None,
+        provider: Optional[IdentityProvider] = None,
     ) -> Token:
         """Exchange, refresh, or poll for an access token.
 
@@ -896,6 +1091,7 @@ class OIDCAuth:
         :param code_verifier: PKCE verifier whose challenge was sent at login
             or at the start of the device flow.
         :param host: The request's host, selects the OIDC client.
+        :param provider: Ask this identity provider instead of the client's.
         :returns: Parsed :class:`~py_oidc_auth.schema.Token`.
         :raises InvalidRequest: If inputs are missing (with
             ``require_client_pkce`` also ``code_verifier`` for a code or
@@ -969,6 +1165,7 @@ class OIDCAuth:
             "token_endpoint",
             data={k: v for k, v in data.items() if v},
             headers=headers,
+            provider=provider or client.provider,
         )
 
         now = datetime.datetime.now(datetime.timezone.utc).timestamp()
@@ -1032,12 +1229,14 @@ class OIDCAuth:
             Host: app.example.org
 
         """
-        await self._ensure_auth_initialized()
+        client = self.client_for(host)
+        state = self._state(client.provider)
+        await self._ensure_auth_initialized(state)
         redirect_target = post_logout_redirect_uri or "/"
-        end_session = self._discovery().get("end_session_endpoint")
+        end_session = self._discovery(state).get("end_session_endpoint")
 
         if end_session:
-            params: Dict[str, str] = {"client_id": self.client_for(host).client_id}
+            params: Dict[str, str] = {"client_id": client.client_id}
             if post_logout_redirect_uri:
                 params["post_logout_redirect_uri"] = post_logout_redirect_uri
             if id_token_hint:
@@ -1161,7 +1360,7 @@ class OIDCAuth:
         _ = await self._ensure_broker_ready()
 
         if grant_type == GRANT_TYPE_TOKEN_EXCHANGE and subject_token:
-            return await self.broker_exchange(subject_token)
+            return await self.broker_exchange(subject_token, host=host)
 
         if refresh_token and not code and not device_code:
             return await self.broker_refresh(
@@ -1181,12 +1380,16 @@ class OIDCAuth:
             code_verifier=code_verifier,
             host=host,
         )
-        return await self.mint_and_store(idp_token, expiry_seconds=expiry)
+        return await self.mint_and_store(
+            idp_token, expiry_seconds=expiry, provider=self.client_for(host).provider
+        )
 
     async def mint_and_store(
         self,
         idp_token: "Token",
         expiry_seconds: int = 3600,
+        *,
+        provider: Optional[IdentityProvider] = None,
     ) -> "Token":
         """Validate an IDP token, mint a broker JWT and persist the session.
 
@@ -1196,6 +1399,8 @@ class OIDCAuth:
 
         :param idp_token: Raw IDP token from :meth:`token`.
         :param expiry_seconds: Broker JWT lifetime in seconds.
+        :param provider: The identity provider that issued *idp_token*;
+            ``None``: the default one.
         :returns: :class:`~py_oidc_auth.schema.Token` carrying the broker JWT
             as both ``access_token`` and ``refresh_token``.
         :raises InvalidRequest: If IDP token validation fails.
@@ -1207,6 +1412,7 @@ class OIDCAuth:
         idp_claims = await self._get_token(
             idp_token.access_token,
             effective_claims=self.config.claims,
+            provider=provider,
         )
         header = {"authorization": f"Bearer {idp_token.access_token}"}
         try:
@@ -1214,6 +1420,7 @@ class OIDCAuth:
                 "GET",
                 "userinfo_endpoint",
                 headers=header,
+                provider=provider,
             )
         except (InvalidRequest, KeyError) as error:
             logger.warning(
@@ -1222,7 +1429,7 @@ class OIDCAuth:
             user_info = {}
         username = await get_username(
             current_user=idp_claims,
-            cfg=self.config,
+            cfg=self._state(provider).config,
             header=header,
             user_info=user_info,
         )
@@ -1241,6 +1448,9 @@ class OIDCAuth:
             refresh_token=idp_token.refresh_token,
             expires_at=refresh_exp if refresh_exp is not None else 0,
             user_info=json.dumps(user_info),
+            # Only other providers than the default one are recorded, so
+            # that custom stores without an issuer keep working.
+            issuer=(idp_claims.iss or "") if provider is not None else "",
         )
 
         now = _dt.datetime.now(tz=_dt.timezone.utc)
@@ -1302,23 +1512,154 @@ class OIDCAuth:
         if not jti:
             raise InvalidRequest(401, detail="Invalid refresh token: missing jti.")
 
-        session = await broker.get_session(jti)
+        session = await broker.session(jti)
         if not session:
             raise InvalidRequest(
                 401,
                 detail="Session expired or not found. Please re-authenticate.",
             )
-        _, idp_refresh_token = session
+        provider = await self._session_provider(session, host)
 
         # Rotate: remove old session before issuing a new one
         await broker.delete_session(jti)
 
         idp_token = await self.token(
-            token_endpoint, refresh_token=idp_refresh_token, host=host
+            token_endpoint,
+            refresh_token=session["refresh_token"],
+            host=host,
+            provider=provider,
         )
-        return await self.mint_and_store(idp_token)
+        return await self.mint_and_store(idp_token, provider=provider)
 
-    async def broker_exchange(self, subject_token: str) -> "Token":
+    async def _session_provider(
+        self, session: Dict[str, Any], host: Optional[str]
+    ) -> Optional[IdentityProvider]:
+        """Define the identity provider of a broker session.
+
+        Sessions of the default provider (and older sessions) record no
+        issuer: they belong to the provider of *host*.
+
+        :raises InvalidRequest: 401 if the session's provider is no longer
+            trusted.
+        """
+        issuer = str(session.get("issuer") or "")
+        if not issuer:
+            return self.client_for(host).provider
+        state = await self._state_for_issuer(issuer, host)
+        if state is None:
+            raise InvalidRequest(
+                401,
+                detail=f"The identity provider {issuer!r} of this session is "
+                "not configured any more. Please re-authenticate.",
+            )
+        return state.spec
+
+    async def _broker_session(self, broker_jwt: str) -> Tuple[str, Dict[str, Any]]:
+        """Return the jti and session of a valid broker JWT.
+
+        :raises InvalidRequest: 401 if the JWT is invalid or expired, or its
+            session is gone.
+        """
+        broker = await self._ensure_broker_ready()
+        try:
+            claims = broker.verify(broker_jwt)
+        except pyjwt.PyJWTError as exc:
+            raise InvalidRequest(401, detail=f"Invalid token: {exc}")
+        jti = str(
+            getattr(claims, "jti", None) or (claims.model_extra or {}).get("jti") or ""
+        )
+        session = await broker.session(jti) if jti else {}
+        if not session:
+            raise InvalidRequest(
+                401, detail="Session expired or not found. Please re-authenticate."
+            )
+        return jti, session
+
+    async def exchange_token(
+        self,
+        broker_jwt: str,
+        audience: str,
+        *,
+        scope: Optional[str] = None,
+        host: Optional[str] = None,
+    ) -> Token:
+        """Get a token of the identity provider for another service.
+
+        RFC 8693 token exchange on behalf of a logged-in user: the broker
+        session's refresh token gets a fresh access token from the identity
+        provider, which then exchanges it for a token with *audience*, with
+        the credentials of the host's client. The service can check that
+        token itself: the identity provider signed it, so the application
+        cannot make one up for anyone else.
+
+        With Keycloak (26.2 or later) the host's client must be confidential
+        with "Standard token exchange" on, and *audience* must come from one
+        of its client scopes (an audience mapper); ask for that scope with
+        *scope* if it is optional.
+
+        :param broker_jwt: A valid broker JWT of the user (from a login, not
+            from :meth:`broker_exchange`, which keeps no refresh token).
+        :param audience: The client id of the service the token is for.
+        :param scope: Space separated scopes to ask for.
+        :param host: The request's host, selects the OIDC client.
+        :returns: The exchanged token; it has no refresh token.
+        :raises InvalidRequest: 401 without a usable session, the provider's
+            status if it refuses (e.g. 400 for an audience it won't issue).
+
+        Example
+        -------
+        .. code-block:: python
+
+            token = await auth.exchange_token(
+                user_jwt, "hpc-gateway", scope="hpc-gateway-aud", host=host
+            )
+            headers = {"Authorization": f"Bearer {token.access_token}"}
+
+        """
+        if not self.broker_mode:
+            raise RuntimeError("exchange_token() requires broker_mode=True.")
+        broker = await self._ensure_broker_ready()
+        jti, session = await self._broker_session(broker_jwt)
+        if not session.get("refresh_token"):
+            raise InvalidRequest(
+                401,
+                detail="This session has no refresh token to exchange. "
+                "Please log in again.",
+            )
+        provider = await self._session_provider(session, host)
+        fresh = await self.token(
+            "", refresh_token=session["refresh_token"], host=host, provider=provider
+        )
+        if fresh.refresh_token:
+            # The provider may rotate refresh tokens: keep the session usable.
+            await broker.save_session(
+                jti=jti,
+                sub=str(session.get("sub") or ""),
+                refresh_token=fresh.refresh_token,
+                expires_at=fresh.refresh_expires or 0,
+                user_info=str(session.get("user_info") or ""),
+                issuer=str(session.get("issuer") or ""),
+            )
+        client = self.client_for(host)
+        data = {
+            "grant_type": _GRANT_TOKEN_EXCHANGE,
+            "subject_token": fresh.access_token,
+            "subject_token_type": _TOKEN_TYPE_ACCESS,
+            "requested_token_type": _TOKEN_TYPE_ACCESS,
+            "audience": audience,
+        }
+        if scope:
+            data["scope"] = scope
+        headers: Dict[str, str] = {}
+        _set_request_header(client.client_id, client.client_secret, data, headers)
+        answer = await self.make_oidc_request(
+            "POST", "token_endpoint", data=data, headers=headers, provider=provider
+        )
+        return exchanged_token(answer)
+
+    async def broker_exchange(
+        self, subject_token: str, *, host: Optional[str] = None
+    ) -> "Token":
         """RFC 8693 token exchange: validate an IDP access token, mint broker JWT.
 
         The ``subject_token`` must be a valid IDP access token.  It is
@@ -1330,6 +1671,8 @@ class OIDCAuth:
         use the device-code or auth-code flow instead.
 
         :param subject_token: IDP access token to exchange.
+        :param host: The request's host: a token of its client's identity
+            provider is checked against that provider.
         :returns: :class:`~py_oidc_auth.schema.Token` with broker JWT.
         :raises InvalidRequest: If the IDP token is invalid.
         """
@@ -1337,15 +1680,17 @@ class OIDCAuth:
 
         broker = await self._ensure_broker_ready()
 
+        provider = self.client_for(host).provider
         idp_claims = await self._get_token(
             subject_token,
             effective_claims=self.config.claims,
+            provider=provider,
         )
 
         username = await get_username(
             current_user=idp_claims,
             header={"authorization": f"Bearer {subject_token}"},
-            cfg=self.config,
+            cfg=self._state(provider).config,
         )
 
         broker_jwt, jti = broker.mint(

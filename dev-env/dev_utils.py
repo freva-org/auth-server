@@ -8,7 +8,7 @@ import time
 import urllib.request
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 try:
     from cryptography import x509
@@ -161,13 +161,110 @@ async def lifespan(app: "FastAPI") -> AsyncIterator[None]:
 
 
 # =========================================================================
+# Shared by all frameworks
+# =========================================================================
+
+
+def _env_list(name: str) -> List[str]:
+    """Split a space separated environment variable."""
+    return os.getenv(name, "").split()
+
+
+def parse_host_client(spec: str) -> Tuple[str, Any]:
+    """Parse ``HOST=CLIENT[:SECRET][@DISCOVERY_URL]`` (``--host-client``)."""
+    from py_oidc_auth import ClientSettings, IdentityProvider
+
+    host, sep, rest = spec.partition("=")
+    rest, _, discovery_url = rest.partition("@")
+    client_id, _, secret = rest.partition(":")
+    if not sep or not host or not client_id:
+        raise SystemExit(f"--host-client {spec!r}: want HOST=CLIENT[:SECRET][@URL]")
+    provider = IdentityProvider(discovery_url) if discovery_url else None
+    return host.lower(), ClientSettings(
+        client_id, client_secret=secret or None, provider=provider
+    )
+
+
+def auth_kwargs() -> Dict[str, Any]:
+    """The ``OIDCAuth`` arguments of the dev servers, from the environment.
+
+    The servers' command line options end up in these variables (see
+    ``set_env``), so reloading servers see them too.
+    """
+    from py_oidc_auth import IdentityProvider, string_to_dict
+
+    kwargs: Dict[str, Any] = {
+        "discovery_url": os.getenv("OIDC_DISCOVERY_URL"),
+        "client_id": os.getenv("OIDC_CLIENT_ID"),
+        "client_secret": os.getenv("OIDC_CLIENT_SECRET") or None,
+        "scopes": os.getenv("OIDC_SCOPES", "openid profile email"),
+        "broker_mode": bool(int(os.getenv("OIDC_BROKER_MODE", "0"))),
+    }
+    claims = string_to_dict(os.getenv("OIDC_PROVIDER_CLAIMS", ""))
+    providers = [
+        IdentityProvider(
+            url,
+            audience=os.getenv("OIDC_PROVIDER_AUDIENCE") or None,
+            allowed_clients=_env_list("OIDC_ALLOWED_CLIENTS") or None,
+            claims=claims or None,
+        )
+        for url in _env_list("OIDC_PROVIDERS")
+    ]
+    if providers:
+        kwargs["providers"] = providers
+    clients = dict(parse_host_client(spec) for spec in _env_list("OIDC_HOST_CLIENTS"))
+    if clients:
+        kwargs["client_resolver"] = clients.get
+    return kwargs
+
+
+async def exchange(
+    auth: Any,
+    authorization: Optional[str],
+    host: Optional[str],
+    audience: Optional[str],
+    scope: Optional[str],
+) -> Tuple[int, Dict[str, Any]]:
+    """Answer ``/api/test/exchange``: status and JSON body.
+
+    Exchanges the caller's broker token for a token of the identity
+    provider for *audience*. The answer holds that token's main claims and,
+    as this is a dev server, the token itself.
+    """
+    import jwt
+
+    from py_oidc_auth.exceptions import InvalidRequest
+
+    if not audience:
+        return 400, {"detail": "Give the audience: ?audience=<client id>"}
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    if not token:
+        return 401, {"detail": "Not authenticated"}
+    try:
+        exchanged = await auth.exchange_token(
+            token, audience, scope=scope or None, host=host
+        )
+    except InvalidRequest as exc:
+        return exc.status_code, {"detail": exc.detail}
+    except RuntimeError as exc:  # not in broker mode
+        return 400, {"detail": str(exc)}
+    claims = jwt.decode(exchanged.access_token, options={"verify_signature": False})
+    keys = ("iss", "aud", "azp", "sub", "preferred_username", "scope", "exp")
+    return 200, {
+        "claims": {key: claims.get(key) for key in keys},
+        "access_token": exchanged.access_token,
+    }
+
+
+# =========================================================================
 # App factories
 # =========================================================================
 
 
 def _create_fastapi_app() -> "FastAPI":
     """App factory for FastAPI."""
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
 
     from py_oidc_auth import (
         FastApiOIDCAuth,
@@ -188,13 +285,7 @@ def _create_fastapi_app() -> "FastAPI":
         description="Test auth server",
         lifespan=lifespan,
     )
-    auth = FastApiOIDCAuth(
-        discovery_url=os.getenv("OIDC_DISCOVERY_URL"),
-        client_id=os.getenv("OIDC_CLIENT_ID"),
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        scopes=os.getenv("OIDC_SCOPES", "openid profile email"),
-        broker_mode=bool(int(os.getenv("OIDC_BROKER_MODE"))),
-    )
+    auth = FastApiOIDCAuth(**auth_kwargs())
     app.include_router(auth.create_auth_router(prefix="/api/test"))
     claims = string_to_dict(os.getenv("OIDC_ADMIN_CLAIM", ""))
 
@@ -210,25 +301,34 @@ def _create_fastapi_app() -> "FastAPI":
     async def admin(id_token: IDToken = auth.required(claims=claims)):
         print(id_token)
 
+    @app.get("/api/test/exchange", tags=["Token exchange"])
+    async def exchange_route(
+        request: Request, audience: str = "", scope: str = ""
+    ) -> JSONResponse:
+        status, body = await exchange(
+            auth,
+            request.headers.get("authorization"),
+            request.headers.get("host"),
+            audience,
+            scope,
+        )
+        return JSONResponse(body, status_code=status)
+
     return app
 
 
 def _create_flask_app() -> Any:
     """App factory for Flask."""
-    from flask import Flask, Response, jsonify
+    import asyncio
+
+    from flask import Flask, Response, jsonify, request
 
     from py_oidc_auth import (
         FlaskOIDCAuth,
         IDToken,
     )
 
-    fl_auth = FlaskOIDCAuth(
-        discovery_url=os.getenv("OIDC_DISCOVERY_URL"),
-        client_id=os.getenv("OIDC_CLIENT_ID"),
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        scopes=os.getenv("OIDC_SCOPES", "openid profile email"),
-        broker_mode=bool(int(os.getenv("OIDC_BROKER_MODE", "0"))),
-    )
+    fl_auth = FlaskOIDCAuth(**auth_kwargs())
 
     app = Flask("test")
 
@@ -240,6 +340,19 @@ def _create_flask_app() -> Any:
         return jsonify(
             {"sub": token.sub, "preferred_username": token.preferred_username}
         )
+
+    @app.get("/api/test/exchange")
+    def exchange_route():
+        status, body = asyncio.run(
+            exchange(
+                fl_auth,
+                request.headers.get("authorization"),
+                request.headers.get("host"),
+                request.args.get("audience"),
+                request.args.get("scope"),
+            )
+        )
+        return jsonify(body), status
 
     @app.get("/openapi.json")
     def openapi():
@@ -290,17 +403,11 @@ def _create_flask_app() -> Any:
 
 def _create_quart_app() -> Any:
     """App factory for Quart."""
-    from quart import Quart, jsonify
+    from quart import Quart, jsonify, request
 
     from py_oidc_auth import IDToken, QuartOIDCAuth
 
-    qt_auth = QuartOIDCAuth(
-        discovery_url=os.getenv("OIDC_DISCOVERY_URL"),
-        client_id=os.getenv("OIDC_CLIENT_ID"),
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        scopes=os.getenv("OIDC_SCOPES", "openid profile email"),
-        broker_mode=bool(int(os.getenv("OIDC_BROKER_MODE", "0"))),
-    )
+    qt_auth = QuartOIDCAuth(**auth_kwargs())
 
     app = Quart("test")
     app.register_blueprint(qt_auth.create_auth_blueprint(prefix="/api/test"))
@@ -311,6 +418,17 @@ def _create_quart_app() -> Any:
         return jsonify(
             {"sub": token.sub, "preferred_username": token.preferred_username}
         )
+
+    @app.get("/api/test/exchange")
+    async def exchange_route():
+        status, body = await exchange(
+            qt_auth,
+            request.headers.get("authorization"),
+            request.headers.get("host"),
+            request.args.get("audience"),
+            request.args.get("scope"),
+        )
+        return jsonify(body), status
 
     return app
 
@@ -323,13 +441,7 @@ def _create_tornado_app() -> Any:
 
     from py_oidc_auth import IDToken, TornadoOIDCAuth
 
-    tn_auth = TornadoOIDCAuth(
-        discovery_url=os.getenv("OIDC_DISCOVERY_URL"),
-        client_id=os.getenv("OIDC_CLIENT_ID"),
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        scopes=os.getenv("OIDC_SCOPES", "openid profile email"),
-        broker_mode=bool(int(os.getenv("OIDC_BROKER_MODE", "0"))),
-    )
+    tn_auth = TornadoOIDCAuth(**auth_kwargs())
 
     class ProtectedHandler(tornado.web.RequestHandler):
         @tn_auth.required()
@@ -344,8 +456,22 @@ def _create_tornado_app() -> Any:
                 )
             )
 
+    class ExchangeHandler(tornado.web.RequestHandler):
+        async def get(self) -> None:
+            status, body = await exchange(
+                tn_auth,
+                self.request.headers.get("authorization"),
+                self.request.headers.get("host"),
+                self.get_query_argument("audience", None),
+                self.get_query_argument("scope", None),
+            )
+            self.set_status(status)
+            self.set_header("Content-Type", "application/json")
+            self.write(json.dumps(body))
+
     app = tornado.web.Application(
-        tn_auth.get_auth_routes(prefix="/api/test")
+        [(r"/api/test/exchange", ExchangeHandler)]
+        + tn_auth.get_auth_routes(prefix="/api/test")
         + [(r"/protected", ProtectedHandler)]
     )
     return app
@@ -353,17 +479,12 @@ def _create_tornado_app() -> Any:
 
 def _create_litestar_app() -> Any:
     """App factory for Litestar."""
-    from litestar import Litestar, get
+    from litestar import Litestar, Request, Response, get
+    from litestar.params import Parameter
 
     from py_oidc_auth import IDToken, LitestarOIDCAuth
 
-    ls_auth = LitestarOIDCAuth(
-        discovery_url=os.getenv("OIDC_DISCOVERY_URL"),
-        client_id=os.getenv("OIDC_CLIENT_ID"),
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        scopes=os.getenv("OIDC_SCOPES", "openid profile email"),
-        broker_mode=bool(int(os.getenv("OIDC_BROKER_MODE", "0"))),
-    )
+    ls_auth = LitestarOIDCAuth(**auth_kwargs())
 
     @get("/protected", dependencies={"token": ls_auth.required()})
     async def protected(token: IDToken) -> dict:
@@ -372,10 +493,27 @@ def _create_litestar_app() -> Any:
             "preferred_username": token.preferred_username,
         }
 
+    @get("/api/test/exchange")
+    async def exchange_route(
+        request: Request,
+        audience: str = "",
+        # Litestar passes its ASGI scope as "scope": rename the parameter.
+        oidc_scope: str = Parameter(query="scope", default=""),
+    ) -> Response:
+        status, body = await exchange(
+            ls_auth,
+            request.headers.get("authorization"),
+            request.headers.get("host"),
+            audience,
+            oidc_scope,
+        )
+        return Response(body, status_code=status)
+
     app = Litestar(
         route_handlers=[
             ls_auth.create_auth_router(prefix="/api/test"),
             protected,
+            exchange_route,
         ]
     )
     return app
@@ -391,13 +529,7 @@ def _create_django_app() -> Any:
 
     from py_oidc_auth import DjangoOIDCAuth, IDToken
 
-    dj_auth = DjangoOIDCAuth(
-        discovery_url=os.getenv("OIDC_DISCOVERY_URL"),
-        client_id=os.getenv("OIDC_CLIENT_ID"),
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        scopes=os.getenv("OIDC_SCOPES", "openid profile email"),
-        broker_mode=bool(int(os.getenv("OIDC_BROKER_MODE", "0"))),
-    )
+    dj_auth = DjangoOIDCAuth(**auth_kwargs())
 
     from django.http import HttpRequest, JsonResponse
 
@@ -407,10 +539,21 @@ def _create_django_app() -> Any:
             {"sub": token.sub, "preferred_username": token.preferred_username}
         )
 
+    async def exchange_route(request: HttpRequest) -> JsonResponse:
+        status, body = await exchange(
+            dj_auth,
+            request.headers.get("authorization"),
+            request.headers.get("host"),
+            request.GET.get("audience"),
+            request.GET.get("scope"),
+        )
+        return JsonResponse(body, status=status)
+
     from django.urls import include, path
 
     urls_module = types.ModuleType("_dev_django_urls")
     urls_module.urlpatterns = [  # type: ignore[attr-defined]
+        path("api/test/exchange", exchange_route),
         path(
             "api/test/",
             include(dj_auth.get_urlpatterns()),
@@ -452,6 +595,11 @@ def set_env(namespace: argparse.Namespace) -> None:
             namespace.scopes or ["openid", "profile", "email"]
         )
         os.environ["OIDC_BROKER_MODE"] = str(int(namespace.no_broker_mode is False))
+        os.environ["OIDC_PROVIDERS"] = " ".join(namespace.provider)
+        os.environ["OIDC_PROVIDER_AUDIENCE"] = namespace.provider_audience or ""
+        os.environ["OIDC_ALLOWED_CLIENTS"] = " ".join(namespace.allowed_client)
+        os.environ["OIDC_PROVIDER_CLAIMS"] = ",".join(namespace.provider_claim)
+        os.environ["OIDC_HOST_CLIENTS"] = " ".join(namespace.host_client)
         yield
     finally:
         os.environ = env
@@ -564,6 +712,42 @@ def add_server_parser(
         action="store_true",
         help="Do not enable broker mode.",
     )
+    parser.add_argument(
+        "--provider",
+        action="append",
+        default=[],
+        metavar="DISCOVERY_URL",
+        help="A further trusted identity provider (repeatable). Its tokens are "
+        "checked with the --provider-* and --allowed-client settings.",
+    )
+    parser.add_argument(
+        "--provider-audience",
+        default=None,
+        help="The aud the --provider tokens must carry.",
+    )
+    parser.add_argument(
+        "--allowed-client",
+        action="append",
+        default=[],
+        metavar="CLIENT_ID",
+        help="Accept --provider tokens of this client (azp) only (repeatable).",
+    )
+    parser.add_argument(
+        "--provider-claim",
+        action="append",
+        default=[],
+        metavar="KEY:VALUE",
+        help="A claim the --provider tokens must have, e.g. roles:hpc-user "
+        "(repeatable).",
+    )
+    parser.add_argument(
+        "--host-client",
+        action="append",
+        default=[],
+        metavar="HOST=CLIENT[:SECRET][@DISCOVERY_URL]",
+        help="The OIDC client of a host, optionally of another identity "
+        "provider (repeatable, needs broker mode).",
+    )
     return parser
 
 
@@ -629,6 +813,7 @@ def cli() -> None:
         ),
     )
     oidc_parser.set_defaults(apply=wait_for_oidc)
+
     args = app.parse_args()
     args.apply(args)
 
