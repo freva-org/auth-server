@@ -1,8 +1,9 @@
 """Several identity providers, their sessions, and token exchange."""
 
+import base64
 import json
 import time
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
 from unittest import mock
 
 import jwt as pyjwt
@@ -420,6 +421,165 @@ class TestExchange:
         with pytest.raises(InvalidRequest) as exc:
             exchanged_token({"error": "invalid_target"})
         assert exc.value.status_code == 502
+
+
+@pytest.fixture()
+async def resource_server() -> Tuple[OIDCAuth, List[Dict[str, Any]]]:
+    """A service that exchanges tokens freva sends: own client at A, none at B.
+
+    The token endpoint answers an exchange with whatever the test puts into
+    ``calls[0]`` (``{"answer": ...}``), or with a token for the service.
+    """
+    auth = OIDCAuth(
+        providers=[
+            A.provider(
+                audience="hpc-gateway",
+                allowed_clients=["freva"],
+                claims={"roles": ["hpc-user"]},
+                client_id="hpc-gateway",
+                client_secret="gw-secret",
+            ),
+            B.provider(audience="hpc-gateway"),
+        ]
+    )
+    await seed_keys(auth, A, B)
+    calls: List[Dict[str, Any]] = [{}]
+
+    async def fake(
+        method: str,
+        endpoint_key: str,
+        *,
+        data: Any = None,
+        headers: Any = None,
+        provider: Any = None,
+    ) -> Dict[str, Any]:
+        calls.append(
+            {
+                "key": endpoint_key,
+                "data": data,
+                "headers": headers,
+                "provider": provider,
+            }
+        )
+        answer = calls[0].get("answer")
+        if answer is not None:
+            return cast(Dict[str, Any], answer)
+        return {
+            "access_token": A.token(azp="hpc-gateway", roles=["hpc-user"]),
+            "token_type": "Bearer",
+            "expires_in": 300,
+        }
+
+    auth.make_oidc_request = fake  # type: ignore[method-assign]
+    return auth, calls
+
+
+class TestSubjectExchange:
+    async def test_exchange_and_verify(
+        self, resource_server: Tuple[OIDCAuth, List[Dict[str, Any]]]
+    ) -> None:
+        auth, calls = resource_server
+        # The subject token's claims are not checked: the exchanged one has them.
+        subject = A.token()
+        exchanged = await auth.exchange_subject_token(subject)
+        call = calls[-1]
+        assert call["key"] == "token_endpoint" and call["provider"].key == A.url
+        data = call["data"]
+        assert data["grant_type"] == "urn:ietf:params:oauth:grant-type:token-exchange"
+        assert data["subject_token"] == subject
+        assert data["subject_token_type"].endswith("access_token")
+        assert data["requested_token_type"].endswith("access_token")
+        assert "audience" not in data and "scope" not in data
+        assert "client_id" not in data
+        basic = base64.b64decode(call["headers"]["Authorization"].split()[1])
+        assert basic == b"hpc-gateway:gw-secret"
+        assert exchanged.refresh_token is None
+        user = await auth.verify_token(exchanged.access_token, check_client=False)
+        assert user.azp == "hpc-gateway" and user.preferred_username == "jane"
+        # The exchanged token's client is the service, not an allowed caller.
+        with pytest.raises(InvalidRequest) as exc:
+            await auth.verify_token(exchanged.access_token)
+        assert "hpc-gateway" in exc.value.detail
+
+    async def test_audience_and_scope(
+        self, resource_server: Tuple[OIDCAuth, List[Dict[str, Any]]]
+    ) -> None:
+        auth, calls = resource_server
+        await auth.exchange_subject_token(
+            A.token(), audience="hpc-gateway", scope="hpc-ldap"
+        )
+        assert calls[-1]["data"]["audience"] == "hpc-gateway"
+        assert calls[-1]["data"]["scope"] == "hpc-ldap"
+
+    async def test_exchanged_token_needs_the_claims(
+        self, resource_server: Tuple[OIDCAuth, List[Dict[str, Any]]]
+    ) -> None:
+        auth, calls = resource_server
+        calls[0]["answer"] = {"access_token": A.token(azp="hpc-gateway")}
+        exchanged = await auth.exchange_subject_token(A.token())
+        with pytest.raises(InvalidRequest) as exc:
+            await auth.verify_token(exchanged.access_token, check_client=False)
+        assert exc.value.status_code == 401
+
+    @pytest.mark.parametrize(
+        "subject",
+        [
+            A.token(azp="climateclaw"),  # a caller A does not allow
+            A.token(aud="freva"),  # not for the service
+            A.token(signer=B),  # forged
+            A.token(exp=int(time.time()) - 10),  # expired
+            C.token(),  # untrusted issuer
+            "not-a-jwt",
+        ],
+    )
+    async def test_refused_before_the_provider_is_asked(
+        self, resource_server: Tuple[OIDCAuth, List[Dict[str, Any]]], subject: str
+    ) -> None:
+        auth, calls = resource_server
+        with pytest.raises(InvalidRequest) as exc:
+            await auth.exchange_subject_token(subject)
+        assert exc.value.status_code == 401
+        assert len(calls) == 1
+
+    async def test_provider_without_own_client(
+        self, resource_server: Tuple[OIDCAuth, List[Dict[str, Any]]]
+    ) -> None:
+        auth, calls = resource_server
+        with pytest.raises(InvalidRequest) as exc:
+            await auth.exchange_subject_token(B.token())
+        assert exc.value.status_code == 500 and B.url in exc.value.detail
+        assert len(calls) == 1
+
+    async def test_provider_refuses(
+        self, resource_server: Tuple[OIDCAuth, List[Dict[str, Any]]]
+    ) -> None:
+        auth, calls = resource_server
+        calls[0]["answer"] = {"error": "invalid_request"}
+        with pytest.raises(InvalidRequest) as exc:
+            await auth.exchange_subject_token(A.token())
+        assert exc.value.status_code == 502
+
+    async def test_default_provider_and_public_client(self) -> None:
+        auth = OIDCAuth(client_id="svc", issuer=A.url, jwks_uri=f"{A.url}/certs")
+        await auth._ensure_auth_initialized()
+        assert auth._verifier is not None
+        auth._verifier._jwks_cache._keys = {A.kid: A.jwk()}
+        auth._verifier._jwks_cache._fetched_at = time.monotonic()
+        seen: List[Dict[str, Any]] = []
+
+        async def fake(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            seen.append(kwargs)
+            return {"access_token": "x", "expires_in": 60}
+
+        auth.make_oidc_request = fake  # type: ignore[method-assign]
+        await auth.exchange_subject_token(A.token())
+        assert seen[0]["data"]["client_id"] == "svc"
+        assert "Authorization" not in seen[0]["headers"]
+        assert seen[0]["provider"] is None
+
+    def test_secret_not_in_repr(self) -> None:
+        provider = A.provider(client_id="hpc-gateway", client_secret="gw-secret")
+        assert "gw-secret" not in repr(provider)
 
 
 class TestSQLStore:

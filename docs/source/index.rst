@@ -103,33 +103,89 @@ Features
 * Optional token minting.
 * Optional token trust network and token federation.
 * Optional scope checks and simple claim constraints
+* Several trusted Identity Providers for one service
+* Token exchange (RFC 8693), for a logged-in user or for a token a caller sends
 * Full type annotations
 
 Install
 ~~~~~~~
 
-Pick your framework for installation with pip:
+Pick your framework and your installer:
 
-.. code-block:: console
+.. tab-set::
+    :sync-group: installer
 
-   python -m pip install py-oidc-auth[fastapi]
-   python -m pip install py-oidc-auth[flask]
-   python -m pip install py-oidc-auth[quart]
-   python -m pip install py-oidc-auth[tornado]
-   python -m pip install py-oidc-auth[litestar]
-   python -m pip install py-oidc-auth[django]
+    .. tab-item:: pip
+        :sync: pip
 
-Or with conda/mamba/micromamba:
+        .. code-block:: console
 
-.. code-block:: console
+           python -m pip install "py-oidc-auth[fastapi]"
+           python -m pip install "py-oidc-auth[flask]"
+           python -m pip install "py-oidc-auth[quart]"
+           python -m pip install "py-oidc-auth[django]"
+           python -m pip install "py-oidc-auth[tornado]"
+           python -m pip install "py-oidc-auth[litestar]"
 
-   conda install -c conda-forge py-oidc-auth-fastapi
-   conda install -c conda-forge py-oidc-auth-flask
-   conda install -c conda-forge py-oidc-auth-quart
-   conda install -c conda-forge py-oidc-auth-tornado
-   conda install -c conda-forge py-oidc-auth-litestar
-   conda install -c conda-forge py-oidc-auth-django
+    .. tab-item:: uv
+        :sync: uv
 
+        .. code-block:: console
+
+           uv add "py-oidc-auth[fastapi]"
+           uv add "py-oidc-auth[flask]"
+           uv add "py-oidc-auth[quart]"
+           uv add "py-oidc-auth[django]"
+           uv add "py-oidc-auth[tornado]"
+           uv add "py-oidc-auth[litestar]"
+
+    .. tab-item:: pixi
+        :sync: pixi
+
+        .. code-block:: console
+
+           pixi add py-oidc-auth-fastapi
+           pixi add py-oidc-auth-flask
+           pixi add py-oidc-auth-quart
+           pixi add py-oidc-auth-django
+           pixi add py-oidc-auth-tornado
+           pixi add py-oidc-auth-litestar
+
+    .. tab-item:: conda
+        :sync: conda
+
+        .. code-block:: console
+
+           conda install -c conda-forge py-oidc-auth-fastapi
+           conda install -c conda-forge py-oidc-auth-flask
+           conda install -c conda-forge py-oidc-auth-quart
+           conda install -c conda-forge py-oidc-auth-django
+           conda install -c conda-forge py-oidc-auth-tornado
+           conda install -c conda-forge py-oidc-auth-litestar
+
+    .. tab-item:: mamba
+        :sync: mamba
+
+        .. code-block:: console
+
+           mamba install -c conda-forge py-oidc-auth-fastapi
+           mamba install -c conda-forge py-oidc-auth-flask
+           mamba install -c conda-forge py-oidc-auth-quart
+           mamba install -c conda-forge py-oidc-auth-django
+           mamba install -c conda-forge py-oidc-auth-tornado
+           mamba install -c conda-forge py-oidc-auth-litestar
+
+    .. tab-item:: micromamba
+        :sync: micromamba
+
+        .. code-block:: console
+
+           micromamba install -c conda-forge py-oidc-auth-fastapi
+           micromamba install -c conda-forge py-oidc-auth-flask
+           micromamba install -c conda-forge py-oidc-auth-quart
+           micromamba install -c conda-forge py-oidc-auth-django
+           micromamba install -c conda-forge py-oidc-auth-tornado
+           micromamba install -c conda-forge py-oidc-auth-litestar
 
 Import name is ``py_oidc_auth``:
 
@@ -222,8 +278,10 @@ Create one auth instance at app startup, get the router, optionally add
 custom routes to it, and include it in your app:
 
 .. tab-set::
+    :sync-group: framework
 
     .. tab-item:: FastAPI
+        :sync: fastapi
 
         .. code-block:: python
 
@@ -265,6 +323,7 @@ custom routes to it, and include it in your app:
 
 
     .. tab-item:: Flask
+        :sync: flask
 
         .. code-block:: python
 
@@ -300,6 +359,7 @@ custom routes to it, and include it in your app:
                return jsonify({"sub": token.sub})
 
     .. tab-item:: Quart
+        :sync: quart
 
         .. code-block:: python
 
@@ -335,6 +395,7 @@ custom routes to it, and include it in your app:
                return jsonify({"sub": token.sub})
 
     .. tab-item:: Django
+        :sync: django
 
         .. code-block:: python
 
@@ -368,6 +429,7 @@ custom routes to it, and include it in your app:
            ]
 
     .. tab-item:: Tornado
+        :sync: tornado
 
         .. code-block:: python
 
@@ -407,6 +469,7 @@ custom routes to it, and include it in your app:
                )
 
     .. tab-item:: Litestar
+        :sync: litestar
 
         .. code-block:: python
 
@@ -452,13 +515,75 @@ All adapters support:
 * ``claims={...}`` to enforce simple claim constraints
 * ``audience=my-aud`` to enforce intended audience check
 
-FastAPI Example:
+``required()`` and ``optional()`` take the same arguments in every adapter;
+only how the token reaches the view differs:
 
-.. code-block:: python
+.. tab-set::
+    :sync-group: framework
 
-   @auth.required(scopes="admin", claims={"groups": ["admins"]})
-   def admin(token: IDToken) -> Dict[str, str]:
-       return {"sub": token.sub}
+    .. tab-item:: FastAPI
+        :sync: fastapi
+
+        .. code-block:: python
+
+           @app.get("/admin")
+           async def admin(
+               token: IDToken = auth.required(scopes="admin", claims={"groups": ["admins"]}),
+           ) -> Dict[str, str]:
+               return {"sub": token.sub}
+
+    .. tab-item:: Flask
+        :sync: flask
+
+        .. code-block:: python
+
+           @app.get("/admin")
+           @auth.required(scopes="admin", claims={"groups": ["admins"]})
+           def admin(token: IDToken) -> Response:
+               return jsonify({"sub": token.sub})
+
+    .. tab-item:: Quart
+        :sync: quart
+
+        .. code-block:: python
+
+           @app.get("/admin")
+           @auth.required(scopes="admin", claims={"groups": ["admins"]})
+           async def admin(token: IDToken) -> Response:
+               return jsonify({"sub": token.sub})
+
+    .. tab-item:: Django
+        :sync: django
+
+        .. code-block:: python
+
+           @auth.required(scopes="admin", claims={"groups": ["admins"]})
+           async def admin(request: HttpRequest, token: IDToken) -> JsonResponse:
+               return JsonResponse({"sub": token.sub})
+
+    .. tab-item:: Tornado
+        :sync: tornado
+
+        .. code-block:: python
+
+           class AdminHandler(tornado.web.RequestHandler):
+               @auth.required(scopes="admin", claims={"groups": ["admins"]})
+               async def get(self, token: IDToken) -> None:
+                   self.write({"sub": token.sub})
+
+    .. tab-item:: Litestar
+        :sync: litestar
+
+        .. code-block:: python
+
+           @get(
+               "/admin",
+               dependencies={
+                   "token": auth.required(scopes="admin", claims={"groups": ["admins"]})
+               },
+           )
+           async def admin(token: NamedDependency[IDToken]) -> Dict[str, str]:
+               return {"sub": token.sub}
 
 Scope checks work the same in broker mode: broker tokens carry the scope the
 Identity Provider granted at login.  Broker tokens minted by older versions,
@@ -466,7 +591,7 @@ or by peers that do not add it, carry none, so they only pass routes that do
 not require a scope.
 
 Scopes clients ask for at login
-"""""""""""""""""""""""""""""""
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 ``/login?scope=...`` lets a client ask for fewer scopes than configured.  It
 may only *narrow* them: every requested scope must be one of ``scopes``,
@@ -475,14 +600,92 @@ refused with 400 (``invalid_scope``).  Without ``scope`` the configured scopes
 apply.  To let clients ask for further scopes of their own choosing, list them
 explicitly:
 
-.. code-block:: python
+.. tab-set::
+    :sync-group: framework
 
-   auth = FastApiOIDCAuth(
-       client_id="my-app",
-       discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
-       scopes="openid profile email",
-       allowed_scopes="data:read",
-   )
+    .. tab-item:: FastAPI
+        :sync: fastapi
+
+        .. code-block:: python
+
+           from py_oidc_auth import FastApiOIDCAuth
+
+           auth = FastApiOIDCAuth(
+               client_id="my-app",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               scopes="openid profile email",
+               allowed_scopes="data:read",
+           )
+
+    .. tab-item:: Flask
+        :sync: flask
+
+        .. code-block:: python
+
+           from py_oidc_auth import FlaskOIDCAuth
+
+           auth = FlaskOIDCAuth(
+               client_id="my-app",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               scopes="openid profile email",
+               allowed_scopes="data:read",
+           )
+
+    .. tab-item:: Quart
+        :sync: quart
+
+        .. code-block:: python
+
+           from py_oidc_auth import QuartOIDCAuth
+
+           auth = QuartOIDCAuth(
+               client_id="my-app",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               scopes="openid profile email",
+               allowed_scopes="data:read",
+           )
+
+    .. tab-item:: Django
+        :sync: django
+
+        .. code-block:: python
+
+           from py_oidc_auth import DjangoOIDCAuth
+
+           auth = DjangoOIDCAuth(
+               client_id="my-app",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               scopes="openid profile email",
+               allowed_scopes="data:read",
+           )
+
+    .. tab-item:: Tornado
+        :sync: tornado
+
+        .. code-block:: python
+
+           from py_oidc_auth import TornadoOIDCAuth
+
+           auth = TornadoOIDCAuth(
+               client_id="my-app",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               scopes="openid profile email",
+               allowed_scopes="data:read",
+           )
+
+    .. tab-item:: Litestar
+        :sync: litestar
+
+        .. code-block:: python
+
+           from py_oidc_auth import LitestarOIDCAuth
+
+           auth = LitestarOIDCAuth(
+               client_id="my-app",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               scopes="openid profile email",
+               allowed_scopes="data:read",
+           )
 
 The Identity Provider still decides what it grants.  Keycloak always adds a
 client's *default* client scopes, whatever the request says; ``scope`` can only
@@ -495,57 +698,268 @@ any user may ask for.
 Token minting and federation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``broker_mode=True`` option allows for the creation of minting of application
-specific tokens rather than passing tokens from the Identity Provider.
+With ``broker_mode=True`` the application mints tokens of its own instead of
+passing on the Identity Provider's.
 
 Token minting also allows for token federation where multiple applications can
-be configured to trust each others tokens.
+be configured to trust each other's tokens.
 
-In broker mode the Identity Provider Token must be stored securely server site.
-You can choose from a MongoDB, SQLiteDB, PostGresDB or a MySQL/MariaDB. To
-configure the token storage you can either use a connection string or create
-a :class:`py_oidc_auth.broker.store.BrokerStore` class from your own Database storage
-object (flask  example):
+In broker mode the Identity Provider's tokens are stored securely on the
+server side.  You can choose from MongoDB, SQLite, PostgreSQL or MySQL/MariaDB.
+To configure the token storage either use a connection string or create a
+:class:`py_oidc_auth.broker.store.BrokerStore` from your own database object
+(the same in every adapter):
 
-.. code-block:: python
+.. tab-set::
+    :sync-group: framework
 
-    from pymongo import AsyncMongoClient
-    from py_oidc_auth import MongoDBBrokerStore, FlaskOIDCAuth
-    mongo_client = AsyncMongoClient("mongodb://myser:mypass@host")
-    auth =  FlaskOIDCAuth(
-                ...,
-                broker_mode=True,
-                broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
-                broker_audience="myapp-api",
-                trusted_issuers=["https://other-instance.example.org"],
+    .. tab-item:: FastAPI
+        :sync: fastapi
+
+        .. code-block:: python
+
+           from pymongo import AsyncMongoClient
+
+           from py_oidc_auth import MongoDBBrokerStore, FastApiOIDCAuth
+
+           mongo_client = AsyncMongoClient("mongodb://myuser:mypass@host")
+           auth = FastApiOIDCAuth(
+               client_id="my-client",
+               client_secret="secret",
+               discovery_url="https://idp.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
+               broker_audience="myapp-api",
+               trusted_issuers=["https://other-instance.example.org"],
+           )
+
+    .. tab-item:: Flask
+        :sync: flask
+
+        .. code-block:: python
+
+           from pymongo import AsyncMongoClient
+
+           from py_oidc_auth import MongoDBBrokerStore, FlaskOIDCAuth
+
+           mongo_client = AsyncMongoClient("mongodb://myuser:mypass@host")
+           auth = FlaskOIDCAuth(
+               client_id="my-client",
+               client_secret="secret",
+               discovery_url="https://idp.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
+               broker_audience="myapp-api",
+               trusted_issuers=["https://other-instance.example.org"],
+           )
+
+    .. tab-item:: Quart
+        :sync: quart
+
+        .. code-block:: python
+
+           from pymongo import AsyncMongoClient
+
+           from py_oidc_auth import MongoDBBrokerStore, QuartOIDCAuth
+
+           mongo_client = AsyncMongoClient("mongodb://myuser:mypass@host")
+           auth = QuartOIDCAuth(
+               client_id="my-client",
+               client_secret="secret",
+               discovery_url="https://idp.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
+               broker_audience="myapp-api",
+               trusted_issuers=["https://other-instance.example.org"],
+           )
+
+    .. tab-item:: Django
+        :sync: django
+
+        .. code-block:: python
+
+           from pymongo import AsyncMongoClient
+
+           from py_oidc_auth import MongoDBBrokerStore, DjangoOIDCAuth
+
+           mongo_client = AsyncMongoClient("mongodb://myuser:mypass@host")
+           auth = DjangoOIDCAuth(
+               client_id="my-client",
+               client_secret="secret",
+               discovery_url="https://idp.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
+               broker_audience="myapp-api",
+               trusted_issuers=["https://other-instance.example.org"],
+           )
+
+    .. tab-item:: Tornado
+        :sync: tornado
+
+        .. code-block:: python
+
+           from pymongo import AsyncMongoClient
+
+           from py_oidc_auth import MongoDBBrokerStore, TornadoOIDCAuth
+
+           mongo_client = AsyncMongoClient("mongodb://myuser:mypass@host")
+           auth = TornadoOIDCAuth(
+               client_id="my-client",
+               client_secret="secret",
+               discovery_url="https://idp.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
+               broker_audience="myapp-api",
+               trusted_issuers=["https://other-instance.example.org"],
+           )
+
+    .. tab-item:: Litestar
+        :sync: litestar
+
+        .. code-block:: python
+
+           from pymongo import AsyncMongoClient
+
+           from py_oidc_auth import MongoDBBrokerStore, LitestarOIDCAuth
+
+           mongo_client = AsyncMongoClient("mongodb://myuser:mypass@host")
+           auth = LitestarOIDCAuth(
+               client_id="my-client",
+               client_secret="secret",
+               discovery_url="https://idp.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_store_obj=MongoDBBrokerStore(db=mongo_client["my-app"]),
+               broker_audience="myapp-api",
+               trusted_issuers=["https://other-instance.example.org"],
            )
 
 
 One client per host
-"""""""""""""""""""
+^^^^^^^^^^^^^^^^^^^
 
 An application that serves several sites (one per project, say) can use a
 separate OIDC client for each: the Identity Provider checks redirect URIs per
 client, and its admins may want one client per site.  Pass a
 ``client_resolver``; it is called with the host name of each login, token,
 device, callback and logout request and returns that host's
-:class:`py_oidc_auth.ClientSettings`, or ``None`` for the default client:
+:class:`py_oidc_auth.ClientSettings <py_oidc_auth.clients.ClientSettings>`, or ``None`` for the default client:
 
-.. code-block:: python
+.. tab-set::
+    :sync-group: framework
 
-    from py_oidc_auth import ClientSettings, FastApiOIDCAuth
+    .. tab-item:: FastAPI
+        :sync: fastapi
 
-    clients = {
-        "xces.example.org": ClientSettings("xces", client_secret="..."),
-        "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
-    }
-    auth = FastApiOIDCAuth(
-        client_id="default",
-        discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
-        broker_mode=True,
-        broker_audience="myapp-api",
-        client_resolver=clients.get,
-    )
+        .. code-block:: python
+
+           from py_oidc_auth import ClientSettings, FastApiOIDCAuth
+
+           clients = {
+               "xces.example.org": ClientSettings("xces", client_secret="..."),
+               "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+           }
+           auth = FastApiOIDCAuth(
+               client_id="default",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_audience="myapp-api",
+               client_resolver=clients.get,
+           )
+
+    .. tab-item:: Flask
+        :sync: flask
+
+        .. code-block:: python
+
+           from py_oidc_auth import ClientSettings, FlaskOIDCAuth
+
+           clients = {
+               "xces.example.org": ClientSettings("xces", client_secret="..."),
+               "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+           }
+           auth = FlaskOIDCAuth(
+               client_id="default",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_audience="myapp-api",
+               client_resolver=clients.get,
+           )
+
+    .. tab-item:: Quart
+        :sync: quart
+
+        .. code-block:: python
+
+           from py_oidc_auth import ClientSettings, QuartOIDCAuth
+
+           clients = {
+               "xces.example.org": ClientSettings("xces", client_secret="..."),
+               "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+           }
+           auth = QuartOIDCAuth(
+               client_id="default",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_audience="myapp-api",
+               client_resolver=clients.get,
+           )
+
+    .. tab-item:: Django
+        :sync: django
+
+        .. code-block:: python
+
+           from py_oidc_auth import ClientSettings, DjangoOIDCAuth
+
+           clients = {
+               "xces.example.org": ClientSettings("xces", client_secret="..."),
+               "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+           }
+           auth = DjangoOIDCAuth(
+               client_id="default",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_audience="myapp-api",
+               client_resolver=clients.get,
+           )
+
+    .. tab-item:: Tornado
+        :sync: tornado
+
+        .. code-block:: python
+
+           from py_oidc_auth import ClientSettings, TornadoOIDCAuth
+
+           clients = {
+               "xces.example.org": ClientSettings("xces", client_secret="..."),
+               "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+           }
+           auth = TornadoOIDCAuth(
+               client_id="default",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_audience="myapp-api",
+               client_resolver=clients.get,
+           )
+
+    .. tab-item:: Litestar
+        :sync: litestar
+
+        .. code-block:: python
+
+           from py_oidc_auth import ClientSettings, LitestarOIDCAuth
+
+           clients = {
+               "xces.example.org": ClientSettings("xces", client_secret="..."),
+               "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+           }
+           auth = LitestarOIDCAuth(
+               client_id="default",
+               discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+               broker_mode=True,
+               broker_audience="myapp-api",
+               client_resolver=clients.get,
+           )
 
 All clients share the token broker, so every broker token verifies on every
 host.  A resolver needs ``broker_mode=True``.  A session is refreshed through
@@ -555,7 +969,7 @@ header on.
 
 A client may belong to another Identity Provider than the default one (another
 Keycloak, an Entra ID tenant): give it a
-:class:`py_oidc_auth.IdentityProvider`, and logins on its host go there.
+:class:`py_oidc_auth.IdentityProvider <py_oidc_auth.clients.IdentityProvider>`, and logins on its host go there.
 Sessions remember that provider and are refreshed there:
 
 .. code-block:: python
@@ -571,55 +985,154 @@ Sessions remember that provider and are refreshed there:
 
 
 Several Identity Providers for one service
-""""""""""""""""""""""""""""""""""""""""""
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 A service that only checks tokens (a resource server) can trust several
-Identity Providers.  Each token is checked against the provider its ``iss``
-claim names, with that provider's keys, audience, claims and allowed clients
-(the ``azp`` claim); tokens of any other issuer are refused:
+Identity Providers: pass them as ``providers``, which every adapter takes
+(the core :class:`py_oidc_auth.OIDCAuth <py_oidc_auth.auth_base.OIDCAuth>` argument).  Each token is checked
+against the provider its ``iss`` claim names, with that provider's keys,
+``audience``, ``claims`` and ``allowed_clients`` (the ``azp`` claim); tokens of
+any other issuer are refused with 401.  ``required()`` and ``optional()`` work
+as usual, and such a service needs neither ``client_id`` nor
+``discovery_url``.
 
-.. code-block:: python
-
-    from py_oidc_auth import IdentityProvider, LitestarOIDCAuth
-
-    auth = LitestarOIDCAuth(
-        providers=[
-            IdentityProvider(
-                "https://kc-a.example.org/realms/hpc/.well-known/openid-configuration",
-                audience="hpc-gateway",
-                allowed_clients=["freva"],
-                claims={"roles": ["hpc-user"]},
-            ),
-            IdentityProvider(
-                "https://kc-b.example.org/realms/main/.well-known/openid-configuration",
-                audience="hpc-gateway",
-            ),
-        ],
-    )
-
-    @get("/jobs", dependencies={"token": auth.required()})
-    async def jobs(token: NamedDependency[IDToken]) -> list: ...
-
+.. _token-exchange:
 
 Tokens for another service (token exchange)
-"""""""""""""""""""""""""""""""""""""""""""
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-In broker mode, :meth:`py_oidc_auth.OIDCAuth.exchange_token` gets a token of
-the Identity Provider for another service on behalf of a logged-in user
-(RFC 8693): the session's refresh token gets a fresh access token, which the
-provider exchanges for one with the service as audience.  The service checks
-it like any token of that provider, so the application cannot make one up
-for anyone else:
+There are two kinds of RFC 8693 token exchange, both available in every
+adapter as ``await auth.<method>(...)``:
 
-.. code-block:: python
+* **For a logged-in user** (the application calls another service):
+  :meth:`py_oidc_auth.OIDCAuth.exchange_token <py_oidc_auth.auth_base.OIDCAuth.exchange_token>` takes the user's broker token
+  and needs ``broker_mode=True``.  The session's refresh token gets a fresh
+  access token, which the provider exchanges for one with the other service
+  as audience.  Pass the request's host, so the session's own client
+  exchanges.
 
-    token = await auth.exchange_token(
-        user_broker_jwt, "hpc-gateway", scope="hpc-gateway-aud", host=host
-    )
+  With Keycloak (26.2 or later) the host's client must be confidential with
+  "Standard token exchange" on, and the audience must come from one of its
+  client scopes (an audience mapper); ask for an optional scope with
+  ``scope``.
 
-With Keycloak (26.2 or later) the host's client must be confidential with
-"Standard token exchange" on, and the audience must come from one of its
-client scopes (an audience mapper); ask for an optional scope with ``scope``.
+* **For a token a caller sends** (the application is the other service):
+  :meth:`py_oidc_auth.OIDCAuth.exchange_subject_token <py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token>` exchanges the user's
+  token at the provider that issued it, with the application's own client
+  there: ``client_id`` and ``client_secret`` of its
+  :class:`py_oidc_auth.IdentityProvider <py_oidc_auth.clients.IdentityProvider>` (or the constructor's, for the
+  default provider).  No broker is needed.  The provider then sets the
+  claims through the application's client, not the caller's.
+
+  The subject token is checked before the provider is asked (signature,
+  issuer, expiry, audience, allowed clients), but not for ``claims``: the
+  exchanged token carries those.  Check that one with
+  :meth:`py_oidc_auth.OIDCAuth.verify_token <py_oidc_auth.auth_base.OIDCAuth.verify_token>`, with ``check_client=False``,
+  since its client is the application itself.  For the same reason the
+  exchanging route takes the ``Authorization`` header itself rather than
+  ``required()``, which would refuse a subject token without those claims.
+  Both methods raise :class:`py_oidc_auth.exceptions.InvalidRequest`, which
+  carries the HTTP status to answer with.
+
+  With Keycloak (26.2 or later):
+
+  * the caller's tokens must name the application in ``aud`` (an audience
+    mapper on the caller's client);
+  * the application's client must be confidential with "Standard token
+    exchange" on;
+  * the exchanged token must carry the provider's ``audience`` too: an
+    audience mapper on the application's own client, or ask with
+    ``audience``.
+
+An application that lets its logged-in users list their jobs at the HPC
+gateway:
+
+.. tab-set::
+    :sync-group: framework
+
+    .. tab-item:: FastAPI
+        :sync: fastapi
+
+        .. literalinclude:: examples/calling_service/fastapi_app.py
+           :language: python
+
+    .. tab-item:: Flask
+        :sync: flask
+
+        Flask views are synchronous: run the async calls with
+        ``asyncio.run``.
+
+        .. literalinclude:: examples/calling_service/flask_app.py
+           :language: python
+
+    .. tab-item:: Quart
+        :sync: quart
+
+        .. literalinclude:: examples/calling_service/quart_app.py
+           :language: python
+
+    .. tab-item:: Django
+        :sync: django
+
+        .. literalinclude:: examples/calling_service/django_app.py
+           :language: python
+
+    .. tab-item:: Tornado
+        :sync: tornado
+
+        .. literalinclude:: examples/calling_service/tornado_app.py
+           :language: python
+
+    .. tab-item:: Litestar
+        :sync: litestar
+
+        .. literalinclude:: examples/calling_service/litestar_app.py
+           :language: python
+
+The HPC gateway itself, which trusts two Keycloaks, checks tokens on
+``/jobs`` and exchanges the tokens a caller (``freva``) sends on ``/tokens``:
+
+.. tab-set::
+    :sync-group: framework
+
+    .. tab-item:: FastAPI
+        :sync: fastapi
+
+        .. literalinclude:: examples/resource_server/fastapi_app.py
+           :language: python
+
+    .. tab-item:: Flask
+        :sync: flask
+
+        Flask views are synchronous: run the async calls with
+        ``asyncio.run``.
+
+        .. literalinclude:: examples/resource_server/flask_app.py
+           :language: python
+
+    .. tab-item:: Quart
+        :sync: quart
+
+        .. literalinclude:: examples/resource_server/quart_app.py
+           :language: python
+
+    .. tab-item:: Django
+        :sync: django
+
+        .. literalinclude:: examples/resource_server/django_app.py
+           :language: python
+
+    .. tab-item:: Tornado
+        :sync: tornado
+
+        .. literalinclude:: examples/resource_server/tornado_app.py
+           :language: python
+
+    .. tab-item:: Litestar
+        :sync: litestar
+
+        .. literalinclude:: examples/resource_server/litestar_app.py
+           :language: python
 
 
 Documentation

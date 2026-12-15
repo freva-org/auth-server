@@ -3,10 +3,33 @@ What's new
 
 This document highlights major changes and additions across releases.
 
+v2612.3.0
+----------
+* ``exchange_subject_token(subject_token, audience=..., scope=...)``: RFC 8693
+  token exchange for a resource server. A caller sends a user's access token;
+  the application exchanges it at the provider that issued it, with its own
+  client there. The subject token's signature, issuer, expiry, audience and
+  allowed clients are checked first; no broker session is needed.
+* :class:`~py_oidc_auth.clients.IdentityProvider` takes ``client_id`` and
+  ``client_secret``: the application's own client at that provider, for
+  ``exchange_subject_token``.
+* ``verify_token(token, claims=..., scopes=..., check_client=...)``: the
+  checks of ``required()`` for a token that did not come in a request, such
+  as an exchanged one, whose client is the application and not an allowed
+  caller (``check_client=False``).
+* Docs: several Identity Providers and both kinds of token exchange are
+  documented for every framework, with an example application each; the
+  scope example shows each framework's own form (FastAPI's was written as a
+  decorator); the Quart page no longer carries Litestar's notes; references
+  to the classes resolve to their API pages.
+* Docs: install instructions for pip, uv, pixi, conda, mamba and micromamba,
+  and the general sections show every framework, in tabs that stay on the
+  framework (and installer) you picked.
+
 v2612.2.0
 ----------
-* Several Identity Providers: a :class:`~py_oidc_auth.ClientSettings` may name
-  an :class:`~py_oidc_auth.IdentityProvider` of its own, and logins, devices,
+* Several Identity Providers: a :class:`~py_oidc_auth.clients.ClientSettings` may name
+  an :class:`~py_oidc_auth.clients.IdentityProvider` of its own, and logins, devices,
   tokens and logouts on its host go there.  The new ``providers`` argument
   lists further trusted providers: a token is checked against the provider
   its ``iss`` claim names, with that provider's keys, audience, claims and
@@ -25,7 +48,7 @@ v2612.2.0
 v2612.1.0
 ----------
 * One OIDC client per host: the new ``client_resolver`` argument returns a
-  :class:`~py_oidc_auth.ClientSettings` (client id, secret, scopes, public
+  :class:`~py_oidc_auth.clients.ClientSettings` (client id, secret, scopes, public
   URL) for the host of each login, token, device, callback and logout
   request.  All clients share the token broker.  Needs ``broker_mode=True``.
   Without a resolver nothing changes.

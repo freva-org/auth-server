@@ -93,6 +93,13 @@ class TornadoOIDCAuth(OIDCAuth):
     Use :meth:`get_auth_routes` to add standard auth endpoints. When
     ``broker_mode=True`` the decorators verify broker JWTs and the token
     handler issues broker JWTs instead of passing IDP tokens through.
+
+    Everything of :class:`~py_oidc_auth.auth_base.OIDCAuth` works the same here:
+    ``providers``, ``client_resolver``,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token` and
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token` (async: ``await`` them in your
+    handlers).
     """
 
     @staticmethod

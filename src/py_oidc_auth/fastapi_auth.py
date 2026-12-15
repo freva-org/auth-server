@@ -113,6 +113,12 @@ class FastApiOIDCAuth(OIDCAuth):
     * Include :meth:`create_auth_router` in your app
     * Use :meth:`required` and :meth:`optional` as dependencies on routes
 
+    Everything of :class:`~py_oidc_auth.auth_base.OIDCAuth` works the same here:
+    ``providers``, ``client_resolver``,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token` and
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token` (async: ``await`` them in your
+    handlers).
     """
 
     def required(

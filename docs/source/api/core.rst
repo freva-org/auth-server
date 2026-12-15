@@ -35,5 +35,5 @@ Token minting and federation
    :member-order: bysource
 
 .. automodule:: py_oidc_auth.broker.store
-   :members: InMemoryBrokerStore, MongoDBBrokerStore, SQLAlchemyBrokerStore
+   :members: BrokerStore, InMemoryBrokerStore, MongoDBBrokerStore, SQLAlchemyBrokerStore
    :member-order: bysource

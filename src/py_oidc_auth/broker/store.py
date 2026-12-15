@@ -170,11 +170,11 @@ class BrokerStore(abc.ABC):
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
-        :param jti: JWT ID claim from the minted freva JWT.
+        :param jti: JWT ID claim of the minted broker JWT.
         :param sub: Subject identifier.
         :param refresh_token: IDP refresh token to store.
         :param expires_at: Expiry as a Unix timestamp.
-        :param user_info json.dump of the IDP userinfo request.
+        :param user_info: The IDP's userinfo answer, as JSON.
         :param issuer: Issuer of the identity provider, for providers other
             than the default one (it is only passed when set).
         """
@@ -295,11 +295,11 @@ class InMemoryBrokerStore(BrokerStore):
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
-        :param jti: JWT ID claim from the minted freva JWT.
+        :param jti: JWT ID claim of the minted broker JWT.
         :param sub: Subject identifier.
         :param refresh_token: IDP refresh token to store.
         :param expires_at: Expiry as a Unix timestamp.
-        :param user_info json.dump of the IDP userinfo request.
+        :param user_info: The IDP's userinfo answer, as JSON.
         :param issuer: Issuer of a provider other than the default one.
         """
         self._sessions[jti] = _SessionEntry(
@@ -432,11 +432,11 @@ class MongoDBBrokerStore(BrokerStore):
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
-        :param jti: JWT ID claim from the minted freva JWT.
+        :param jti: JWT ID claim of the minted broker JWT.
         :param sub: Subject identifier.
         :param refresh_token: IDP refresh token to store.
         :param expires_at: Expiry as a Unix timestamp.
-        :param user_info json.dump of the IDP userinfo request.
+        :param user_info: The IDP's userinfo answer, as JSON.
         """
         await self._sessions.replace_one(
             {"_id": jti},
@@ -505,9 +505,10 @@ class SQLAlchemyBrokerStore(BrokerStore):
     """Async SQLAlchemy store supporting PostgreSQL, MySQL and SQLite.
 
     :param url: SQLAlchemy async connection URL.
-    :param db: A pre-existing :class:`sqlalchemy.engine`
-               instance.  Use this to share an existing client.  Takes precedence
-               over ``url``.
+    :param db: A pre-existing
+        :class:`~sqlalchemy.ext.asyncio.AsyncEngine`.  Use this to share an
+        existing engine.  Takes precedence over ``url``.
+
     Requires an ``sqlalchemy`` async driver:
 
     .. code-block:: shell
@@ -709,11 +710,11 @@ class SQLAlchemyBrokerStore(BrokerStore):
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
-        :param jti: JWT ID claim from the minted freva JWT.
+        :param jti: JWT ID claim of the minted broker JWT.
         :param sub: Subject identifier.
         :param refresh_token: IDP refresh token to store.
         :param expires_at: Expiry as a Unix timestamp.
-        :param user_info json.dump of the IDP userinfo request.
+        :param user_info: The IDP's userinfo answer, as JSON.
         """
         expires_dt = datetime.fromtimestamp(expires_at, tz=timezone.utc)
         async with self._engine.begin() as conn:

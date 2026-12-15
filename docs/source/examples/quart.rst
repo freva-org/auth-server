@@ -4,12 +4,53 @@ Quart integration
 Install
 ^^^^^^^
 
-Install with pip or conda/mamba/micromamba
+Pick your installer:
 
-.. code-block:: console
+.. tab-set::
+    :sync-group: installer
 
-   pip install py-oidc-auth[quart]
-   conda install -c conda-forge py-oidc-auth-quart
+    .. tab-item:: pip
+        :sync: pip
+
+        .. code-block:: console
+
+           python -m pip install "py-oidc-auth[quart]"
+
+    .. tab-item:: uv
+        :sync: uv
+
+        .. code-block:: console
+
+           uv add "py-oidc-auth[quart]"
+
+    .. tab-item:: pixi
+        :sync: pixi
+
+        .. code-block:: console
+
+           pixi add py-oidc-auth-quart
+
+    .. tab-item:: conda
+        :sync: conda
+
+        .. code-block:: console
+
+           conda install -c conda-forge py-oidc-auth-quart
+
+    .. tab-item:: mamba
+        :sync: mamba
+
+        .. code-block:: console
+
+           mamba install -c conda-forge py-oidc-auth-quart
+
+    .. tab-item:: micromamba
+        :sync: micromamba
+
+        .. code-block:: console
+
+           micromamba install -c conda-forge py-oidc-auth-quart
+
 
 Minimal application
 ^^^^^^^^^^^^^^^^^^^
@@ -101,7 +142,7 @@ uses an existing MongoDB connection:
 Standard auth endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-The router created by :meth:`~py_oidc_auth.QuartOIDCAuth.create_auth_blueprint`
+The router created by :meth:`~py_oidc_auth.quart_auth.QuartOIDCAuth.create_auth_blueprint`
 exposes these endpoints by default:
 
 .. http:get:: /auth/v2/login
@@ -142,11 +183,42 @@ exposes these endpoints by default:
 Notes
 ^^^^^
 
-Litestar uses dependency injection.
-``required()`` and ``optional()`` return :class:`litestar.di.Provide` objects.
-The auth router returned by ``create_auth_router`` is a standard
-:class:`litestar.Router` that can be combined with other route handlers.
+Quart views are async.  ``required()`` and ``optional()`` are decorators that
+pass the token as the view's first argument.  The blueprint returned by
+``create_auth_blueprint`` is a standard :class:`quart.Blueprint` that you can
+register alongside your own.
 
+
+
+Calling another service for a logged-in user
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In broker mode, :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`
+exchanges the user's session for a token of another service.  See
+:ref:`the overview <token-exchange>` for what the Identity Provider must
+allow.
+
+.. literalinclude:: calling_service/quart_app.py
+   :language: python
+
+
+Several Identity Providers and token exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A service that only checks tokens can trust several Identity Providers
+(``providers``), and exchange a user token that another service (the caller)
+sends for one of its own client at the issuing provider
+(:meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token`).  The route that
+exchanges takes the ``Authorization`` header itself instead of
+``required()``: the caller's token does not carry the claims yet, the
+exchanged one does, so check that with
+:meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token`.  Read the header from ``request.headers``; answer ``InvalidRequest`` with its
+``status_code``.
+See :ref:`the overview <token-exchange>` for what the Identity Provider
+must allow.
+
+.. literalinclude:: resource_server/quart_app.py
+   :language: python
 
 
 Request examples
