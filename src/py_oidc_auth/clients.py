@@ -3,7 +3,7 @@
 An application that serves several sites (one per project, say) may need a
 separate OIDC client for each, because the identity provider checks the
 redirect URIs per client and the provider's admins want one client per
-site. Pass a ``client_resolver`` to :class:`~py_oidc_auth.OIDCAuth`: it is
+site. Pass a ``client_resolver`` to :class:`~py_oidc_auth.auth_base.OIDCAuth`: it is
 called with the host name of each login, token, device and logout request
 and returns the :class:`ClientSettings` for that host, or ``None`` for the
 default client (the ``client_id`` / ``client_secret`` given to the
@@ -50,13 +50,16 @@ default one, and are refreshed there.
 
 Several identity providers also serve applications that only check
 tokens (resource servers): pass them as ``providers`` to
-:class:`~py_oidc_auth.OIDCAuth`. A token is then checked against the
-provider named by its ``iss`` claim, with that provider's keys, audience,
-claims and allowed clients; a token of any other issuer is refused.
+:class:`~py_oidc_auth.auth_base.OIDCAuth`, or to any of its adapters. A token is then
+checked against the provider named by its ``iss`` claim, with that
+provider's keys, audience, claims and allowed clients; a token of any other
+issuer is refused.
 
 .. code-block:: python
 
-    auth = LitestarOIDCAuth(
+    # The same with FastApiOIDCAuth, FlaskOIDCAuth, QuartOIDCAuth,
+    # DjangoOIDCAuth, TornadoOIDCAuth or LitestarOIDCAuth.
+    auth = FastApiOIDCAuth(
         providers=[
             IdentityProvider(
                 "https://idp-a.example.org/realms/hpc/.well-known/openid-configuration",
@@ -92,6 +95,11 @@ class IdentityProvider:
         accepted; ``None``: any client.
     :param issuer: Expected issuer, instead of the discovery document's.
     :param jwks_uri: Key set URL, instead of the discovery document's.
+    :param client_id: The application's own client at this provider, for
+        :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token`; ``None``: the
+        application exchanges no tokens of this provider.
+    :param client_secret: Secret of that client. Keycloak only lets
+        confidential clients exchange tokens.
 
     Providers are told apart by their discovery URL (or, without one, by
     their issuer).
@@ -103,6 +111,8 @@ class IdentityProvider:
     allowed_clients: Optional[Sequence[str]] = None
     issuer: Optional[str] = None
     jwks_uri: Optional[str] = None
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = field(default=None, repr=False)
 
     @property
     def key(self) -> str:

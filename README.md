@@ -75,6 +75,9 @@ It provides
 * Provider initiated logout (end session) when supported
 * Bearer token validation using provider JWKS, issuer, and audience
 * Optional scope checks and simple claim constraints
+* Optional token minting, token federation and a token trust network
+* Several trusted Identity Providers for one service
+* Token exchange (RFC 8693), for a logged-in user or for a token a caller sends
 * Full type annotation 🏷️
 
 ## Install
@@ -396,13 +399,21 @@ All adapters support:
 * `claims={...}` to enforce simple claim constraints
 * `audience=my-aud` to enforce intended audience check
 
-FastApi Example:
+`required()` and `optional()` take the same arguments in every adapter. In
+FastAPI they are dependencies:
 
 ```python
-@auth.required(scopes="admin", claims={"groups": ["admins"]})
-def admin(token: IDToken) -> Dict[str, str]:
+@app.get("/admin")
+async def admin(
+    token: IDToken = auth.required(scopes="admin", claims={"groups": ["admins"]}),
+) -> Dict[str, str]:
     return {"sub": token.sub}
 ```
+
+In Flask, Quart, Django and Tornado they are decorators
+(`@auth.required(scopes="admin")`), in Litestar a dependency
+(`dependencies={"token": auth.required(scopes="admin")}`); see the
+[examples](https://py-oidc-auth.readthedocs.io/en/latest/examples/index.html).
 
 Scope checks also apply in broker mode, where broker tokens carry the scope the
 Identity Provider granted.
@@ -416,11 +427,27 @@ always adds a client's *default* client scopes, so a request can only leave out
 
 
 ## Token minting and federation
-The `broker_mode=True` option allows for the creation of minting of application
-specific tokens rather than passing tokens from the Identity Provider.
+With `broker_mode=True` the application mints tokens of its own instead of
+passing on the Identity Provider's.
 
 Token minting also allows for token federation where multiple applications can
-be configured to trust each others tokens.
+be configured to trust each other's tokens.
+
+## Several Identity Providers and token exchange
+Every adapter takes the same arguments for these:
+
+* `providers=[IdentityProvider(...), ...]`: a service that checks tokens can
+  trust several Identity Providers; each token is checked against the
+  provider its `iss` claim names, with that provider's audience, claims and
+  allowed clients.
+* `await auth.exchange_token(...)`: exchange a logged-in user's session for a
+  token of another service (broker mode).
+* `await auth.exchange_subject_token(...)` and `await auth.verify_token(...)`:
+  exchange the user token a caller sent for one of the service's own client
+  at the issuing provider, then check it.
+
+Examples for every framework are in the
+[documentation](https://py-oidc-auth.readthedocs.io/en/latest/#token-exchange).
 
 ## Related
 

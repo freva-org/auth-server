@@ -4,12 +4,53 @@ Django integration
 Install
 ^^^^^^^
 
-Install with pip or conda/mamba/micromamba
+Pick your installer:
 
-.. code-block:: console
+.. tab-set::
+    :sync-group: installer
 
-   pip install py-oidc-auth[django]
-   conda install -c conda-forge py-oidc-auth-django
+    .. tab-item:: pip
+        :sync: pip
+
+        .. code-block:: console
+
+           python -m pip install "py-oidc-auth[django]"
+
+    .. tab-item:: uv
+        :sync: uv
+
+        .. code-block:: console
+
+           uv add "py-oidc-auth[django]"
+
+    .. tab-item:: pixi
+        :sync: pixi
+
+        .. code-block:: console
+
+           pixi add py-oidc-auth-django
+
+    .. tab-item:: conda
+        :sync: conda
+
+        .. code-block:: console
+
+           conda install -c conda-forge py-oidc-auth-django
+
+    .. tab-item:: mamba
+        :sync: mamba
+
+        .. code-block:: console
+
+           mamba install -c conda-forge py-oidc-auth-django
+
+    .. tab-item:: micromamba
+        :sync: micromamba
+
+        .. code-block:: console
+
+           micromamba install -c conda-forge py-oidc-auth-django
+
 
 Wiring URL patterns
 ^^^^^^^^^^^^^^^^^^^
@@ -95,7 +136,7 @@ uses an existing MongoDB connection:
 Standard auth endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-The router created by :meth:`~py_oidc_auth.DjangoOIDCAuth.get_urlpatterns`
+The router created by :meth:`~py_oidc_auth.django_auth.DjangoOIDCAuth.get_urlpatterns`
 exposes these endpoints by default:
 
 .. http:get:: /auth/v2/login
@@ -131,6 +172,37 @@ exposes these endpoints by default:
 
    Broker public key (broker mode only)
 
+
+
+Calling another service for a logged-in user
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In broker mode, :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`
+exchanges the user's session for a token of another service.  See
+:ref:`the overview <token-exchange>` for what the Identity Provider must
+allow.
+
+.. literalinclude:: calling_service/django_app.py
+   :language: python
+
+
+Several Identity Providers and token exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A service that only checks tokens can trust several Identity Providers
+(``providers``), and exchange a user token that another service (the caller)
+sends for one of its own client at the issuing provider
+(:meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token`).  The route that
+exchanges takes the ``Authorization`` header itself instead of
+``required()``: the caller's token does not carry the claims yet, the
+exchanged one does, so check that with
+:meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token`.  The views are async.  Read the header from ``request.headers``; answer
+``InvalidRequest`` with its ``status_code``.
+See :ref:`the overview <token-exchange>` for what the Identity Provider
+must allow.
+
+.. literalinclude:: resource_server/django_app.py
+   :language: python
 
 
 Request examples

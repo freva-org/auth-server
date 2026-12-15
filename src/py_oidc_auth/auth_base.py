@@ -696,6 +696,7 @@ class OIDCAuth:
         effective_claims: Optional[Dict[str, Any]] = None,
         *,
         provider: Optional[IdentityProvider] = None,
+        check_client: bool = True,
     ) -> IDToken:
         """Validate a bearer token and return it as an :class:`IDToken`.
 
@@ -712,6 +713,8 @@ class OIDCAuth:
         :param effective_claims: Optional claim constraints.
         :param provider: Check against this provider only; ``None``: the
             default one, or the one named by ``iss`` (see above).
+        :param check_client: Check the token's client (``azp``) against the
+            provider's ``allowed_clients``.
         :returns: The decoded and verified token.
         :raises InvalidRequest: If validation fails.
         """
@@ -739,7 +742,7 @@ class OIDCAuth:
 
         try:
             token = await state.verifier.verify(authorization_credentials)
-            if not state.allows(token):
+            if check_client and not state.allows(token):
                 raise InvalidRequest(
                     401, detail=f"Tokens of client {token.azp!r} are not accepted."
                 )
@@ -1654,6 +1657,151 @@ class OIDCAuth:
         _set_request_header(client.client_id, client.client_secret, data, headers)
         answer = await self.make_oidc_request(
             "POST", "token_endpoint", data=data, headers=headers, provider=provider
+        )
+        return exchanged_token(answer)
+
+    def _exchange_client(self, state: _ProviderState) -> Tuple[str, Optional[str]]:
+        """Return the ``(client_id, client_secret)`` that exchanges at *state*.
+
+        :raises InvalidRequest: 500 if the provider has no client of the
+            application.
+        """
+        if state.spec is None:
+            client_id, secret = self.config.client_id, self.config.client_secret
+        else:
+            client_id, secret = state.spec.client_id or "", state.spec.client_secret
+        if not client_id:
+            raise InvalidRequest(
+                500,
+                detail="No OIDC client to exchange tokens of "
+                f"{state.expected_issuer()!r} with.",
+            )
+        return client_id, secret
+
+    async def verify_token(
+        self,
+        token: str,
+        *,
+        claims: Optional[Dict[str, Any]] = None,
+        scopes: str = "",
+        provider: Optional[IdentityProvider] = None,
+        check_client: bool = True,
+    ) -> IDToken:
+        """Validate a token of a trusted identity provider.
+
+        The checks ``required()`` makes outside broker mode, for a token that
+        did not come in a request's ``Authorization`` header, such as one
+        from :meth:`exchange_subject_token`. It checks Identity Provider
+        tokens, never broker tokens, also in broker mode.
+
+        :param token: The JWT.
+        :param claims: Claim constraints; ``None``: the configured ones.
+        :param scopes: Space separated scopes the token must have.
+        :param provider: Check against this provider only; ``None``: the one
+            its ``iss`` claim names.
+        :param check_client: Check the token's client (``azp``) against the
+            provider's ``allowed_clients``. An exchanged token's client is
+            the one that exchanged it, so turn this off for those.
+        :returns: The verified token.
+        :raises InvalidRequest: 401 for an invalid or untrusted token or
+            unmet claims, 403 for missing scopes, 503 if the provider is
+            unreachable.
+        """
+        required = {s for s in scopes.split() if s.strip()}
+        return await self._get_token(
+            token,
+            required_scopes=required or None,
+            effective_claims=claims if claims is not None else self.config.claims,
+            provider=provider,
+            check_client=check_client,
+        )
+
+    async def exchange_subject_token(
+        self,
+        subject_token: str,
+        *,
+        audience: Optional[str] = None,
+        scope: Optional[str] = None,
+        provider: Optional[IdentityProvider] = None,
+    ) -> Token:
+        """Exchange a user's token that a caller sent for one of the own client.
+
+        RFC 8693 token exchange for a resource server: another service (the
+        caller) sends a user's access token, and the application exchanges it
+        at the identity provider that issued it, with its own client there
+        (``client_id`` of an :class:`~py_oidc_auth.clients.IdentityProvider`, or the
+        constructor's for the default provider). The provider then decides
+        the new token's claims through the application's client, not the
+        caller's. No broker session is needed.
+
+        Before anything is sent to the provider the subject token is checked
+        here: signature, issuer, expiry, audience and the provider's
+        ``allowed_clients``. Its claims and scopes are not checked, since the
+        exchanged token is the one that carries them: check that with
+        :meth:`verify_token`, ``check_client=False``. For the same reason
+        the route that exchanges reads the ``Authorization`` header itself;
+        ``required()`` would refuse a subject token without those claims.
+        Every adapter has this method (in Flask, run it with
+        ``asyncio.run``).
+
+        With Keycloak (26.2 or later) the subject token must have the
+        application's client in its ``aud`` (an audience mapper on the
+        caller's client), and that client must be confidential with
+        "Standard token exchange" on. For :meth:`verify_token` the exchanged
+        token must carry the provider's ``audience`` too: give the
+        application's client a scope with an audience mapper for itself, or
+        ask for it with *audience*.
+
+        :param subject_token: The user's access token, as the caller sent it.
+        :param audience: The client the new token is for; ``None``: the
+            provider decides.
+        :param scope: Space separated scopes to ask for.
+        :param provider: Exchange at this provider only; ``None``: the one
+            the token's ``iss`` claim names.
+        :returns: The exchanged token; it has no refresh token.
+        :raises InvalidRequest: 401 for an invalid, untrusted or foreign
+            client's subject token, 500 if the provider has no client of the
+            application, 503 if it is unreachable, the provider's status if it
+            refuses the exchange.
+
+        Example
+        -------
+        .. code-block:: python
+
+            exchanged = await auth.exchange_subject_token(bearer)
+            user = await auth.verify_token(
+                exchanged.access_token, check_client=False
+            )
+
+        """
+        state = await self._issuing_state(subject_token, provider)
+        if state.verifier is None:
+            raise InvalidRequest(
+                503, detail="OIDC server unavailable, cannot validate token."
+            )
+        try:
+            caller = await state.verifier.verify(subject_token)
+        except pyjwt.InvalidTokenError:
+            raise InvalidRequest(401, detail="Invalid token")
+        if not state.allows(caller):
+            raise InvalidRequest(
+                401, detail=f"Tokens of client {caller.azp!r} are not accepted."
+            )
+        client_id, client_secret = self._exchange_client(state)
+        data = {
+            "grant_type": _GRANT_TOKEN_EXCHANGE,
+            "subject_token": subject_token,
+            "subject_token_type": _TOKEN_TYPE_ACCESS,
+            "requested_token_type": _TOKEN_TYPE_ACCESS,
+        }
+        if audience:
+            data["audience"] = audience
+        if scope:
+            data["scope"] = scope
+        headers: Dict[str, str] = {}
+        _set_request_header(client_id, client_secret, data, headers)
+        answer = await self.make_oidc_request(
+            "POST", "token_endpoint", data=data, headers=headers, provider=state.spec
         )
         return exchanged_token(answer)
 

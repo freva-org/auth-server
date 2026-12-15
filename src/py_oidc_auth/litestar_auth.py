@@ -80,11 +80,17 @@ class LitestarOIDCAuth(OIDCAuth):
     The public surface is:
 
     * :meth:`required` and :meth:`optional` for dependency injection
-    * :meth:`create_auth_router` for standard auth routes. When
-    ``broker_mode=True`` the providers verify broker JWTs and the router token
-    endpoint issues broker JWTs instead of passing IDP tokens through.
+    * :meth:`create_auth_router` for standard auth routes.
 
+    When ``broker_mode=True`` the providers verify broker JWTs and the router
+    token endpoint issues broker JWTs instead of passing IDP tokens through.
 
+    Everything of :class:`~py_oidc_auth.auth_base.OIDCAuth` works the same here:
+    ``providers``, ``client_resolver``,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token` and
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token` (async: ``await`` them in your
+    handlers).
     """
 
     @staticmethod

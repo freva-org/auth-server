@@ -1,10 +1,5 @@
 """Flask integration for py oidc auth.
 
-Flask view functions are synchronous.
-The base implementation is async, so this adapter uses ``asyncio.run`` to call
-the async methods.  The broker ``verify()`` call is synchronous and is called
-directly.
-
 Flask view functions are synchronous.  The base implementation is async, so
 this adapter uses ``asyncio.run`` to call the async methods.  The broker
 ``verify()`` call is synchronous and is called directly.
@@ -97,9 +92,17 @@ class FlaskOIDCAuth(OIDCAuth):
 
     * :meth:`required` and :meth:`optional` decorators for view functions
     * :meth:`create_auth_blueprint` to expose a standard set of auth endpoints
-            When ``broker_mode=True`` the decorators verify broker JWTs and the
-            blueprint token endpoints issues broker JWTs instead of passing IDP
-            tokens through.
+
+    When ``broker_mode=True`` the decorators verify broker JWTs and the
+    blueprint's token endpoint issues broker JWTs instead of passing IDP
+    tokens through.
+
+    Everything of :class:`~py_oidc_auth.auth_base.OIDCAuth` works the same here:
+    ``providers``, ``client_resolver``,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token` and
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token` (async: run them with ``asyncio.run``
+    in views).
     """
 
     def _extract_bearer_token(self) -> Optional[str]:

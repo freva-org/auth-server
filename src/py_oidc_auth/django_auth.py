@@ -78,6 +78,13 @@ class DjangoOIDCAuth(OIDCAuth):
     * Call :meth:`get_urlpatterns` for a list of Django URL patterns with the
       standard OIDC endpoints.  When ``broker_mode=True`` the token view
       issues broker JWTs and a JWKS view is included automatically.
+
+    Everything of :class:`~py_oidc_auth.auth_base.OIDCAuth` works the same here:
+    ``providers``, ``client_resolver``,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`,
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token` and
+    :meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token` (async: ``await`` them in your
+    handlers).
     """
 
     @staticmethod
@@ -97,7 +104,7 @@ class DjangoOIDCAuth(OIDCAuth):
         The decorated view receives the validated ``IDToken`` as an
         extra argument after ``request``.
 
-        :param claims: Optional claim constraints (passthrough mode only).
+        :param claims: Optional claim constraints.
         :param scopes: Space-separated scope names.
         :returns: Decorator for Django async views.
 
@@ -162,7 +169,7 @@ class DjangoOIDCAuth(OIDCAuth):
 
         The view receives ``IDToken | None`` as an extra argument.
 
-        :param claims: Optional claim constraints (passthrough mode only).
+        :param claims: Optional claim constraints.
         :param scopes: Space-separated scope names.
         :returns: Decorator for Django async views.
         """

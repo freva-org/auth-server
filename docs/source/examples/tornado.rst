@@ -4,12 +4,53 @@ Tornado integration
 Install
 ^^^^^^^
 
-Install with pip or conda/mamba/micromamba
+Pick your installer:
 
-.. code-block:: console
+.. tab-set::
+    :sync-group: installer
 
-   pip install py-oidc-auth[tornado]
-   conda install -c conda-forge py-oidc-auth-tornado
+    .. tab-item:: pip
+        :sync: pip
+
+        .. code-block:: console
+
+           python -m pip install "py-oidc-auth[tornado]"
+
+    .. tab-item:: uv
+        :sync: uv
+
+        .. code-block:: console
+
+           uv add "py-oidc-auth[tornado]"
+
+    .. tab-item:: pixi
+        :sync: pixi
+
+        .. code-block:: console
+
+           pixi add py-oidc-auth-tornado
+
+    .. tab-item:: conda
+        :sync: conda
+
+        .. code-block:: console
+
+           conda install -c conda-forge py-oidc-auth-tornado
+
+    .. tab-item:: mamba
+        :sync: mamba
+
+        .. code-block:: console
+
+           mamba install -c conda-forge py-oidc-auth-tornado
+
+    .. tab-item:: micromamba
+        :sync: micromamba
+
+        .. code-block:: console
+
+           micromamba install -c conda-forge py-oidc-auth-tornado
+
 
 Minimal application
 ^^^^^^^^^^^^^^^^^^^
@@ -88,7 +129,7 @@ uses an existing MongoDB connection:
 Standard auth endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-The router created by :meth:`~py_oidc_auth.TornadoOIDCAuth.get_auth_routes`
+The router created by :meth:`~py_oidc_auth.tornado_auth.TornadoOIDCAuth.get_auth_routes`
 exposes these endpoints by default:
 
 .. http:get:: /auth/v2/login
@@ -131,6 +172,37 @@ Notes
 The Tornado adapter exposes ``get_auth_routes`` which returns a list of
 ``(pattern, handler_class, init_kwargs)`` tuples. Combine them with your own
 handlers using standard list concatenation.
+
+
+Calling another service for a logged-in user
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In broker mode, :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_token`
+exchanges the user's session for a token of another service.  See
+:ref:`the overview <token-exchange>` for what the Identity Provider must
+allow.
+
+.. literalinclude:: calling_service/tornado_app.py
+   :language: python
+
+
+Several Identity Providers and token exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A service that only checks tokens can trust several Identity Providers
+(``providers``), and exchange a user token that another service (the caller)
+sends for one of its own client at the issuing provider
+(:meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token`).  The route that
+exchanges takes the ``Authorization`` header itself instead of
+``required()``: the caller's token does not carry the claims yet, the
+exchanged one does, so check that with
+:meth:`~py_oidc_auth.auth_base.OIDCAuth.verify_token`.  Read the header from ``self.request.headers``; set the status of
+``InvalidRequest`` on the handler.
+See :ref:`the overview <token-exchange>` for what the Identity Provider
+must allow.
+
+.. literalinclude:: resource_server/tornado_app.py
+   :language: python
 
 
 Request examples
