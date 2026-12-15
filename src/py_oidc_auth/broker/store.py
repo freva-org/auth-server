@@ -64,9 +64,11 @@ from sqlalchemy import (
     Table,
     Text,
     event,
+    inspect,
     select,
+    text,
 )
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from typing_extensions import TypedDict
 
@@ -164,6 +166,7 @@ class BrokerStore(abc.ABC):
         refresh_token: Optional[str],
         expires_at: int,
         user_info: str = "",
+        issuer: str = "",
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
@@ -172,11 +175,16 @@ class BrokerStore(abc.ABC):
         :param refresh_token: IDP refresh token to store.
         :param expires_at: Expiry as a Unix timestamp.
         :param user_info json.dump of the IDP userinfo request.
+        :param issuer: Issuer of the identity provider, for providers other
+            than the default one (it is only passed when set).
         """
 
     @abc.abstractmethod
     async def get_session(self, jti: str) -> Dict[str, str]:
-        """Return ``(sub, refresh_token)`` or ``None`` if absent or expired.
+        """Return the session, or an empty dict if absent or expired.
+
+        Keys: ``sub``, ``refresh_token``, ``user_info`` and ``issuer``
+        (empty for the default provider).
 
         :param jti: JWT ID to look up.
         """
@@ -230,7 +238,7 @@ class BrokerStore(abc.ABC):
 
 
 class _SessionEntry:
-    __slots__ = ("sub", "refresh_token", "expires_at", "user_info")
+    __slots__ = ("sub", "refresh_token", "expires_at", "user_info", "issuer")
 
     def __init__(
         self,
@@ -238,11 +246,13 @@ class _SessionEntry:
         refresh_token: Optional[str],
         expires_at: int,
         user_info: str = "",
+        issuer: str = "",
     ) -> None:
         self.sub = sub
         self.refresh_token = refresh_token
         self.expires_at = expires_at
         self.user_info = user_info
+        self.issuer = issuer
 
     def to_dict(self) -> Dict[str, str]:
         """Convert a session entry to a payload dict."""
@@ -281,6 +291,7 @@ class InMemoryBrokerStore(BrokerStore):
         refresh_token: Optional[str],
         expires_at: int,
         user_info: str = "",
+        issuer: str = "",
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
@@ -289,8 +300,11 @@ class InMemoryBrokerStore(BrokerStore):
         :param refresh_token: IDP refresh token to store.
         :param expires_at: Expiry as a Unix timestamp.
         :param user_info json.dump of the IDP userinfo request.
+        :param issuer: Issuer of a provider other than the default one.
         """
-        self._sessions[jti] = _SessionEntry(sub, refresh_token, expires_at, user_info)
+        self._sessions[jti] = _SessionEntry(
+            sub, refresh_token, expires_at, user_info, issuer
+        )
 
     async def get_session(self, jti: str) -> Dict[str, str]:
         """Get the complete content of the a database entry.
@@ -414,6 +428,7 @@ class MongoDBBrokerStore(BrokerStore):
         refresh_token: Optional[str],
         expires_at: int,
         user_info: str = "",
+        issuer: str = "",
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
@@ -430,6 +445,7 @@ class MongoDBBrokerStore(BrokerStore):
                 "sub": sub,
                 "refresh_token": refresh_token,
                 "user_info": user_info,
+                "issuer": issuer,
                 "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc),
             },
             upsert=True,
@@ -539,6 +555,7 @@ class SQLAlchemyBrokerStore(BrokerStore):
             Column("sub", String(255), nullable=False),
             Column("refresh_token", Text, nullable=False),
             Column("user_info", Text, nullable=False),
+            Column("issuer", String(512), nullable=False, server_default=""),
             Column(
                 "expires_at",
                 DateTime(timezone=True),
@@ -585,6 +602,8 @@ class SQLAlchemyBrokerStore(BrokerStore):
 
             async with self._engine.begin() as conn:
                 await conn.run_sync(self._metadata.create_all)
+            await self._add_missing_columns()
+            async with self._engine.begin() as conn:
                 # Purge any rows that already expired
                 now = datetime.now(timezone.utc)
                 await conn.execute(
@@ -594,6 +613,35 @@ class SQLAlchemyBrokerStore(BrokerStore):
                 )
 
             self._setup_done = True
+
+    async def _add_missing_columns(self) -> None:
+        """Add columns that came after a table was created.
+
+        ``broker_sessions.issuer`` (2612.2): an empty issuer means the
+        default provider, which is what every older session belongs to.
+        Several workers may try at once; the losers find the column there.
+        """
+        table = self._sessions_table.name
+
+        def missing(sync_conn: Any) -> bool:
+            names = {c["name"] for c in inspect(sync_conn).get_columns(table)}
+            return "issuer" not in names
+
+        async with self._engine.connect() as conn:
+            if not await conn.run_sync(missing):
+                return
+        try:
+            async with self._engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        f"ALTER TABLE {table} ADD COLUMN issuer "
+                        "VARCHAR(512) NOT NULL DEFAULT ''"
+                    )
+                )
+        except DBAPIError:
+            async with self._engine.connect() as conn:
+                if await conn.run_sync(missing):
+                    raise
 
     async def purge_expired(self) -> int:
         """Delete expired session rows.
@@ -657,6 +705,7 @@ class SQLAlchemyBrokerStore(BrokerStore):
         refresh_token: Optional[str],
         expires_at: int,
         user_info: str = "",
+        issuer: str = "",
     ) -> None:
         """Persist or replace an IDP refresh-token session.
 
@@ -676,6 +725,7 @@ class SQLAlchemyBrokerStore(BrokerStore):
                         refresh_token=refresh_token,
                         expires_at=expires_dt,
                         user_info=user_info,
+                        issuer=issuer,
                     )
                 )
             except IntegrityError:
@@ -688,6 +738,7 @@ class SQLAlchemyBrokerStore(BrokerStore):
                         refresh_token=refresh_token,
                         expires_at=expires_dt,
                         user_info=user_info,
+                        issuer=issuer,
                     )
                 )
 
@@ -704,19 +755,23 @@ class SQLAlchemyBrokerStore(BrokerStore):
                         self._sessions_table.c.sub,
                         self._sessions_table.c.refresh_token,
                         self._sessions_table.c.expires_at,
+                        self._sessions_table.c.user_info,
+                        self._sessions_table.c.issuer,
                     ).where(self._sessions_table.c.jti == jti)
                 )
             ).first()
 
         if row is None:
             return {}
-        expires_at = (
-            row[2].replace(tzinfo=timezone.utc) if row[2].tzinfo is None else row[2]
-        )
+        sub, refresh_token, expires_at, user_info, issuer = row
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
         if expires_at < now:
             await self.delete_session(jti)
             return {}
-        return _SessionEntry(*row).to_dict()
+        return _SessionEntry(
+            sub, refresh_token, int(expires_at.timestamp()), user_info, issuer or ""
+        ).to_dict()
 
     async def delete_session(self, jti: str) -> None:
         """Remove a session (token rotation or logout).

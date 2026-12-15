@@ -92,6 +92,7 @@ def calls() -> Iterator[Tuple[OIDCAuth, List[Call]]]:
         *,
         data: Any = None,
         headers: Any = None,
+        provider: Any = None,
     ) -> Dict[str, Any]:
         recorded.append((endpoint_key, dict(data or {}), dict(headers or {})))
         return {

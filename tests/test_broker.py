@@ -1162,7 +1162,7 @@ class TestOIDCAuthBrokerToken:
                 grant_type=GRANT_TYPE_TOKEN_EXCHANGE,
                 subject_token="idp-tok",
             )
-            mock_exc.assert_called_once_with("idp-tok")
+            mock_exc.assert_called_once_with("idp-tok", host=None)
 
     @pytest.mark.asyncio
     async def test_dispatches_to_broker_refresh(self) -> None:
@@ -1193,7 +1193,9 @@ class TestOIDCAuthBrokerToken:
                     device_code="DEV-123",
                 )
                 # device code uses 30-day expiry
-                mock_mint.assert_called_once_with(idp_token, expiry_seconds=2592000)
+                mock_mint.assert_called_once_with(
+                    idp_token, expiry_seconds=2592000, provider=None
+                )
 
     @pytest.mark.asyncio
     async def test_dispatches_to_mint_and_store_for_auth_code(self) -> None:
@@ -1212,7 +1214,9 @@ class TestOIDCAuthBrokerToken:
                     redirect_uri="http://localhost/cb",
                 )
                 # code flow uses 1-hour expiry
-                mock_mint.assert_called_once_with(idp_token, expiry_seconds=3600)
+                mock_mint.assert_called_once_with(
+                    idp_token, expiry_seconds=3600, provider=None
+                )
 
 
 # ---------------------------------------------------------------------------

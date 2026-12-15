@@ -341,14 +341,22 @@ class TokenBroker:
         refresh_token: Optional[str],
         expires_at: int,
         user_info: str = "",
+        issuer: str = "",
     ) -> None:
-        """Persist an IDP refresh-token session keyed by ``jti``."""
+        """Persist an IDP refresh-token session keyed by ``jti``.
+
+        :param issuer: The identity provider's issuer, for providers other
+            than the default one. Only passed on to the store when set, so
+            stores written before it keep working with the default provider.
+        """
+        extra = {"issuer": issuer} if issuer else {}
         await self._store.save_session(
             jti=jti,
             sub=sub or "",
             refresh_token=refresh_token,
             expires_at=expires_at,
             user_info=user_info,
+            **extra,
         )
 
     async def get_session(self, jti: str) -> Optional[tuple[str, str]]:
@@ -357,6 +365,14 @@ class TokenBroker:
         if session:
             return session["sub"], session["refresh_token"]
         return None
+
+    async def session(self, jti: str) -> Dict[str, Any]:
+        """Return the stored session of *jti* (empty if absent or expired).
+
+        Keys: ``sub``, ``refresh_token``, ``user_info`` and, for providers
+        other than the default one, ``issuer``.
+        """
+        return dict(await self._store.get_session(jti) or {})
 
     async def get_user_info(self, jti: str) -> Dict[str, "Payload"]:
         """Get the user_info content."""

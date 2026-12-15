@@ -52,18 +52,21 @@ services:
       - --import-realm
     restart: unless-stopped
 
-  # Creates a Keycloak user named after you ($USER, password "secret").
+  # Creates a Keycloak user named after you ($USER, password "secret") and
+  # the clients for token exchange (setup-exchange.sh). The second identity
+  # provider, the partner realm, comes from keycloak/import.
   keycloak-bootstrap:
     image: docker.io/badouralix/curl-jq
     depends_on: [keycloak]
     volumes:
       - ./create-user.sh:/create-user.sh:ro,z
+      - ./setup-exchange.sh:/setup-exchange.sh:ro,z
     environment:
       USER: ${USER:-freva}
       KEYCLOAK_ADMIN: keycloak
       KEYCLOAK_ADMIN_PASSWORD: secret
       KEYCLOAK_HOST: keycloak:8080
-    entrypoint: ["sh", "/create-user.sh"]
+    entrypoint: ["sh", "-c", "sh /setup-exchange.sh && sh /create-user.sh"]
     restart: "no"
 
   # Tests and dev servers: needs Keycloak, reaches it as localhost:8080.
