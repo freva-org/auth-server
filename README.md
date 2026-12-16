@@ -442,6 +442,8 @@ Every adapter takes the same arguments for these:
   allowed clients.
 * `await auth.exchange_token(...)`: exchange a logged-in user's session for a
   token of another service (broker mode).
+* `await auth.idp_token(...)`: a fresh provider token of a logged-in user's
+  session, for a service that exchanges it itself (broker mode).
 * `await auth.exchange_subject_token(...)` and `await auth.verify_token(...)`:
   exchange the user token a caller sent for one of the service's own client
   at the issuing provider, then check it.

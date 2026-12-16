@@ -1578,6 +1578,66 @@ class OIDCAuth:
             )
         return jti, session
 
+    async def idp_token(self, broker_jwt: str, *, host: Optional[str] = None) -> Token:
+        """Get a fresh access token of the identity provider for a user.
+
+        The broker session's refresh token gets a new access token from the
+        identity provider, for the host's client; a rotated refresh token is
+        kept in the session. For services that take the user's provider
+        token and do any exchange themselves (e.g. a resource server using
+        :meth:`exchange_subject_token`).
+
+        :param broker_jwt: A valid broker JWT of the user (from a login, not
+            from :meth:`broker_exchange`, which keeps no refresh token).
+        :param host: The request's host, selects the OIDC client.
+        :returns: The provider's token. Its refresh token stays with the
+            session: the returned one is ``None``.
+        :raises InvalidRequest: 401 without a usable session, the provider's
+            status if it refuses the refresh.
+
+        Example
+        -------
+        .. code-block:: python
+
+            token = await auth.idp_token(user_jwt, host=host)
+            headers = {"Authorization": f"Bearer {token.access_token}"}
+
+        """
+        if not self.broker_mode:
+            raise RuntimeError("idp_token() requires broker_mode=True.")
+        _, fresh = await self._fresh_idp_token(broker_jwt, host)
+        return fresh.model_copy(update={"refresh_token": None, "refresh_expires": None})
+
+    async def _fresh_idp_token(
+        self, broker_jwt: str, host: Optional[str]
+    ) -> Tuple[Optional[IdentityProvider], Token]:
+        """Refresh a broker session at its provider; keep a rotated token.
+
+        :returns: The session's provider and the provider's answer.
+        """
+        broker = await self._ensure_broker_ready()
+        jti, session = await self._broker_session(broker_jwt)
+        if not session.get("refresh_token"):
+            raise InvalidRequest(
+                401,
+                detail="This session has no refresh token. Please log in again.",
+            )
+        provider = await self._session_provider(session, host)
+        fresh = await self.token(
+            "", refresh_token=session["refresh_token"], host=host, provider=provider
+        )
+        if fresh.refresh_token:
+            # The provider may rotate refresh tokens: keep the session usable.
+            await broker.save_session(
+                jti=jti,
+                sub=str(session.get("sub") or ""),
+                refresh_token=fresh.refresh_token,
+                expires_at=fresh.refresh_expires or 0,
+                user_info=str(session.get("user_info") or ""),
+                issuer=str(session.get("issuer") or ""),
+            )
+        return provider, fresh
+
     async def exchange_token(
         self,
         broker_jwt: str,
@@ -1621,28 +1681,7 @@ class OIDCAuth:
         """
         if not self.broker_mode:
             raise RuntimeError("exchange_token() requires broker_mode=True.")
-        broker = await self._ensure_broker_ready()
-        jti, session = await self._broker_session(broker_jwt)
-        if not session.get("refresh_token"):
-            raise InvalidRequest(
-                401,
-                detail="This session has no refresh token to exchange. "
-                "Please log in again.",
-            )
-        provider = await self._session_provider(session, host)
-        fresh = await self.token(
-            "", refresh_token=session["refresh_token"], host=host, provider=provider
-        )
-        if fresh.refresh_token:
-            # The provider may rotate refresh tokens: keep the session usable.
-            await broker.save_session(
-                jti=jti,
-                sub=str(session.get("sub") or ""),
-                refresh_token=fresh.refresh_token,
-                expires_at=fresh.refresh_expires or 0,
-                user_info=str(session.get("user_info") or ""),
-                issuer=str(session.get("issuer") or ""),
-            )
+        provider, fresh = await self._fresh_idp_token(broker_jwt, host)
         client = self.client_for(host)
         data = {
             "grant_type": _GRANT_TOKEN_EXCHANGE,
