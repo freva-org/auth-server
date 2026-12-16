@@ -3,6 +3,14 @@ What's new
 
 This document highlights major changes and additions across releases.
 
+v2612.4.0
+----------
+* ``idp_token(broker_jwt, host=...)``: a fresh access token of the identity
+  provider for a logged-in user, from the broker session's refresh token
+  (a rotated one is kept). For calling a service that exchanges the user's
+  token itself (``exchange_subject_token``), e.g. jobgate.
+  ``exchange_token`` uses it.
+
 v2612.3.0
 ----------
 * ``exchange_subject_token(subject_token, audience=..., scope=...)``: RFC 8693

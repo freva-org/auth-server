@@ -373,6 +373,24 @@ class TestExchange:
         assert session["refresh_token"] == "rotated"
         assert session["issuer"] == A.url
 
+    async def test_idp_token(
+        self, exchange_calls: Tuple[OIDCAuth, List[Dict[str, Any]]]
+    ) -> None:
+        auth, calls = exchange_calls
+        jwt = await login(auth)
+        token = await auth.idp_token(jwt, host="partner.example.org")
+        claims = pyjwt.decode(token.access_token, options={"verify_signature": False})
+        assert claims["iss"] == A.url
+        assert token.refresh_token is None and token.refresh_expires is None
+        assert [c["data"]["grant_type"] for c in calls if c["data"]] == [
+            "refresh_token"
+        ]
+        assert calls[-1]["provider"].key == A.url
+        broker = await auth._ensure_broker_ready()
+        assert (await broker.session(jti_of(jwt)))["refresh_token"] == "rotated"
+        with pytest.raises(RuntimeError):
+            await OIDCAuth(providers=[A.provider()]).idp_token(jwt)
+
     async def test_public_client(
         self, exchange_calls: Tuple[OIDCAuth, List[Dict[str, Any]]]
     ) -> None:

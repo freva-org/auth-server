@@ -1016,6 +1016,14 @@ adapter as ``await auth.<method>(...)``:
   client scopes (an audience mapper); ask for an optional scope with
   ``scope``.
 
+* **The provider token itself, for a logged-in user**:
+  :meth:`py_oidc_auth.OIDCAuth.idp_token <py_oidc_auth.auth_base.OIDCAuth.idp_token>` takes the user's broker token and
+  returns a fresh access token of the identity provider, for the host's
+  client (broker mode).  For a service that does the exchange itself, with
+  :meth:`~py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token`: the
+  application sends it that token, which must carry the service's client in
+  its audience (an audience mapper on the application's client).
+
 * **For a token a caller sends** (the application is the other service):
   :meth:`py_oidc_auth.OIDCAuth.exchange_subject_token <py_oidc_auth.auth_base.OIDCAuth.exchange_subject_token>` exchanges the user's
   token at the provider that issued it, with the application's own client
